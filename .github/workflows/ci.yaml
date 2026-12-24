@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The same restic as in the image; without it its tests are skipped.
+      - name: Install restic
+        run: |
+          IMAGE=$(sed -n 's/^FROM \(restic\/restic:.*\)$/\1/p' Dockerfile)
+          sudo docker cp "$(docker create "$IMAGE")":/usr/bin/restic /usr/local/bin/restic
+          restic version
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o volsync-ui .

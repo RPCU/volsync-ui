@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>RPCU Backups</title>
+    <link rel="icon" href="/static/favicon.png">
+    <link rel="apple-touch-icon" href="/static/app-icon.png">
+    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/theme.js"></script>
+    <script src="/static/app.js" type="module"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="/"><img src="/static/logo.png" alt="" width="32" height="32"><span>RPCU <b>Backups</b></span></a>
+      <span class="demo" id="demo" hidden>Demo data</span>
+      <span class="who" id="who"></span>
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch between light and dark"></button>
+      <form method="post" action="/auth/logout"><button class="btn quiet" type="submit">Sign out</button></form>
+    </header>
+
+    <main class="page">
+      <section class="hero" id="hero" data-state="loading" aria-live="polite">
+        <div class="hero-text"><h1 id="headline">Reading the backups…</h1><p id="subline">&nbsp;</p></div>
+        <dl class="stats" id="stats"></dl>
+      </section>
+
+      <div class="tools">
+        <label class="search"><span class="sr">Find a volume</span><input id="search" type="search" placeholder="Find a volume" autocomplete="off"></label>
+        <div class="chips" id="chips" role="group" aria-label="Filter"></div>
+      </div>
+
+      <div class="list" id="list"></div>
+      <p class="foot">Schedules, retention and the list of volumes live in Git. This page works on the backups themselves.</p>
+    </main>
+
+    <dialog class="drawer" id="drawer" aria-labelledby="drawer-title"></dialog>
+    <dialog class="modal" id="confirm" aria-labelledby="confirm-title"></dialog>
+    <div class="toasts" id="toasts" role="status"></div>
+    <noscript><p class="notice">This page needs JavaScript.</p></noscript>
+  </body>
+</html>

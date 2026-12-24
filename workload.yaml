@@ -1,0 +1,11 @@
+# OpenChoreo workload descriptor, read by the prebuilt-image workflow (hestia).
+# No `visibility: external` on purpose: on the production cluster it would
+# publish a generated *.rpcu.io hostname. The only route is the one hestia's
+# http-route trait creates on the internal gateway.
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: volsync-ui
+endpoints:
+  - name: endpoint-1
+    port: 8080
+    type: HTTP

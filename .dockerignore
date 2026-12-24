@@ -1,0 +1,7 @@
+.git
+.github
+.devenv*
+.direnv
+result*
+volsync-ui
+*.md
