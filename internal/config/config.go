@@ -10,6 +10,8 @@ import (
 
 // Config is the validated configuration.
 type Config struct {
+	// Port is LISTEN_PORT: Kubernetes sets VOLSYNC_UI_PORT=tcp://… itself for a
+	// Service named volsync-ui.
 	Port string
 	// Demo serves made-up volumes without login, cluster or storage.
 	Demo bool
@@ -41,7 +43,7 @@ func Load(getenv func(string) string) (Config, error) {
 		return fallback
 	}
 	c := Config{
-		Port:           get("PORT", "8080"),
+		Port:           get("LISTEN_PORT", "8080"),
 		Demo:           get("DEMO", "false") == "true",
 		PublicURL:      strings.TrimRight(get("PUBLIC_URL", ""), "/"),
 		Issuer:         strings.TrimRight(get("OIDC_ISSUER", ""), "/"),

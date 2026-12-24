@@ -35,7 +35,7 @@ devenv shell -- go run .    # http://127.0.0.1:8080, made-up data, no login
 | `VOLSYNC_UI_S3_ACCESS_KEY_ID`, `_S3_SECRET_ACCESS_KEY` | Storage credentials. |
 | `VOLSYNC_UI_S3_REGION` | Default `garage`. |
 | `VOLSYNC_UI_CA_CERT` | PEM certificate of the storage, if it isn't publicly trusted. |
-| `VOLSYNC_UI_PORT` | Default `8080`. |
+| `VOLSYNC_UI_LISTEN_PORT` | Default `8080`. |
 | `VOLSYNC_UI_DEMO` | `true`: made-up volumes, no login, no cluster. |
 
 It runs in the cluster, with a ServiceAccount allowed to `get`, `list` and

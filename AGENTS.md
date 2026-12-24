@@ -32,7 +32,7 @@ restic is missing.
 - The palette is the RPCU homepage's (`theme` in atlas'
   `clusters/production/glance/glance.yml`). Check dark, light and mobile.
 - `workload.yaml` has no `visibility: external` on purpose, it would publish a
-  public address. Its port must match `VOLSYNC_UI_PORT`.
+  public address. Its port must match `VOLSYNC_UI_LISTEN_PORT`.
 - Pushing to `main` builds `zot.rpcu.io/public/volsync-ui:<8-char SHA>`;
   OpenChoreo deploys it to development (demo data). Promotion to `public`, the
   production cluster, is manual. See hestia.
