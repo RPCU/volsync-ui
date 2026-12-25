@@ -157,7 +157,10 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
-		req.Header.Set("Content-Type", "application/merge-patch+json")
+		req.Header.Set("Content-Type", "application/json")
+		if method == http.MethodPatch {
+			req.Header.Set("Content-Type", "application/merge-patch+json")
+		}
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -187,13 +190,17 @@ func (c *Client) list(ctx context.Context) ([]source, error) {
 	return slices.DeleteFunc(l.Items, func(s source) bool { return s.Spec.Restic == nil }), nil
 }
 
-// Volumes lists the restic ReplicationSources of every namespace.
+// Volumes lists the restic ReplicationSources and the databases of every
+// namespace.
 func (c *Client) Volumes(ctx context.Context) ([]backup.Volume, error) {
 	items, err := c.list(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]backup.Volume, 0, len(items))
+	out, err := c.databases(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for _, s := range items {
 		out = append(out, s.volume())
 	}
@@ -213,11 +220,14 @@ func (c *Client) setManual(ctx context.Context, path string, value any) error {
 
 // Trigger sets a manual trigger, waits for VolSync to start on it, then removes
 // it: the schedule, owned by Git, is never touched and applies again.
-func (c *Client) Trigger(ctx context.Context, namespace, name string) (err error) {
+func (c *Client) Trigger(ctx context.Context, v backup.Volume) (err error) {
+	if v.Database != "" {
+		return c.startJob(ctx, v, backupJob, "")
+	}
 	// Finish even if the browser goes away.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startTimeout+20*time.Second)
 	defer cancel()
-	path := sourcePath(namespace, name)
+	path := sourcePath(v.Namespace, v.Name)
 	var s source
 	if err := c.do(ctx, http.MethodGet, path, nil, &s); err != nil {
 		return err

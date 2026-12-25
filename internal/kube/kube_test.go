@@ -52,6 +52,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rclone := map[string]any{"metadata": map[string]any{"name": "other"}, "spec": map[string]any{}}
 		json.NewEncoder(w).Encode(map[string]any{"items": []any{a.object(), rclone}})
 		return
+	case strings.HasPrefix(r.URL.Path, "/apis/batch/"):
+		io.WriteString(w, `{"items":[]}`)
+		return
 	default:
 		if a.reads++; a.manual != nil && a.reads > 2 {
 			a.running = true
@@ -79,13 +82,13 @@ func TestVolumes(t *testing.T) {
 func TestTriggerRemovesItselfAndOnlyTouchesManual(t *testing.T) {
 	a := &api{}
 	c := client(t, a)
-	if err := c.Trigger(t.Context(), "ns", "vol"); err != nil {
+	if err := c.Trigger(t.Context(), backup.Volume{Namespace: "ns", Name: "vol"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.patches) != 2 || !strings.Contains(a.patches[0], manualPrefix) || a.patches[1] != `{"spec":{"trigger":{"manual":null}}}` {
 		t.Errorf("patches: %q", a.patches)
 	}
-	if err := c.Trigger(t.Context(), "ns", "vol"); !errors.Is(err, backup.ErrBusy) {
+	if err := c.Trigger(t.Context(), backup.Volume{Namespace: "ns", Name: "vol"}); !errors.Is(err, backup.ErrBusy) {
 		t.Errorf("while running: %v", err)
 	}
 }

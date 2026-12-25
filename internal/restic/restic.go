@@ -28,6 +28,9 @@ const (
 	// keptHost takes a backup out of the retention's sight. VolSync restores
 	// don't filter on the host, so a kept backup restores like any other.
 	keptHost = "kept"
+	// The databases' own two, see atlas' infrastructure/backups/postgres.
+	databaseHost = "postgres-backup"
+	safetyHost   = "before-restore"
 
 	exitNoRepository = 10
 	exitLocked       = 11
@@ -138,7 +141,7 @@ func parseSnapshots(b []byte) ([]backup.Snapshot, error) {
 	for _, r := range raw {
 		list = append(list, backup.Snapshot{
 			ID: r.ID, Time: r.Time, Files: r.Summary.Files, Size: r.Summary.Bytes, Added: r.Summary.Added,
-			Kept: r.Hostname == keptHost,
+			Kept: r.Hostname == keptHost || r.Hostname == safetyHost, Safety: r.Hostname == safetyHost,
 		})
 	}
 	slices.SortFunc(list, func(a, b backup.Snapshot) int { return b.Time.Compare(a.Time) })
@@ -203,8 +206,11 @@ func (s *Store) Delete(ctx context.Context, repo, id string) error {
 // ID changes; its date and content don't.
 func (s *Store) SetKept(ctx context.Context, repo, id string, kept bool) error {
 	host := volsyncHost
-	if kept {
+	switch {
+	case kept:
 		host = keptHost
+	case strings.HasPrefix(repo, backup.DatabasePrefix):
+		host = databaseHost
 	}
 	return s.run(ctx, repo, io.Discard, "rewrite", "--retry-lock", "1m", "--forget", "--new-host", host, "--", id)
 }

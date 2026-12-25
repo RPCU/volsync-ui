@@ -97,6 +97,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE "+volume+"/backups/{id}", s.private(s.delete))
 	mux.HandleFunc("PUT "+volume+"/backups/{id}/kept", s.private(s.setKept(true)))
 	mux.HandleFunc("DELETE "+volume+"/backups/{id}/kept", s.private(s.setKept(false)))
+	mux.HandleFunc("POST "+volume+"/backups/{id}/restore", s.private(s.restore))
 	mux.HandleFunc("GET "+volume+"/backups/{id}/files", s.private(s.files))
 	mux.HandleFunc("GET "+volume+"/backups/{id}/download", s.private(s.download))
 
@@ -267,7 +268,7 @@ func (s *Server) volumes(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]volumeView, 0, len(list))
 	for _, v := range list {
-		snaps, ok, err := s.cache.peek(v.Name, v.LastSync)
+		snaps, ok, err := s.cache.peek(v.Name, v.Changed())
 		view := volumeView{Volume: v, Loaded: ok, Unreadable: err != nil, Copies: len(snaps)}
 		if len(snaps) > 0 {
 			view.Size, view.Newest = snaps[0].Size, &snaps[0].Time
@@ -307,7 +308,7 @@ func (s *Server) snapshot(r *http.Request) (backup.Volume, backup.Snapshot, erro
 	if err != nil {
 		return v, backup.Snapshot{}, err
 	}
-	list, err := s.cache.get(r.Context(), v.Name, v.LastSync)
+	list, err := s.cache.get(r.Context(), v.Name, v.Changed())
 	if err != nil {
 		return v, backup.Snapshot{}, err
 	}
@@ -326,7 +327,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	running := 0
 	for _, o := range all {
-		if o.Running {
+		if o.Running && o.Database == "" {
 			running++
 		}
 	}
@@ -337,13 +338,42 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	case v.Paused:
 		fail(w, http.StatusConflict, "This volume's backups are paused in Git.")
 		return
-	case running >= maxRunning:
+	case v.Restore != nil && v.Restore.Running:
+		fail(w, http.StatusConflict, "This database is being restored. Wait for the end.")
+		return
+	case v.Database == "" && running >= maxRunning:
 		fail(w, http.StatusConflict, "Three backups are already running. Try again when one ends.")
 		return
 	}
 	s.audit(r, "create", v)
-	if err := s.cluster.Trigger(r.Context(), v.Namespace, v.Name); err != nil {
+	if err := s.cluster.Trigger(r.Context(), v); err != nil {
 		s.refuse(w, r, "start the backup", err)
+		return
+	}
+	reply(w, http.StatusAccepted, map[string]bool{"started": true})
+}
+
+// restore replaces a database's content. The browser sends the name the user
+// typed: nothing is restored by a stray click or a wrong tab.
+func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
+	v, sn, err := s.snapshot(r)
+	switch {
+	case err != nil:
+		s.refuse(w, r, "start the restore", err)
+		return
+	case v.Database == "":
+		fail(w, http.StatusBadRequest, "Only databases can be restored here.")
+		return
+	case r.URL.Query().Get("confirm") != v.Database:
+		fail(w, http.StatusBadRequest, "Type the database's name to confirm.")
+		return
+	case v.Running || (v.Restore != nil && v.Restore.Running):
+		fail(w, http.StatusConflict, "A backup or a restore of this database is running. Try again when it ends.")
+		return
+	}
+	s.audit(r, "restore", v, "backup", sn.ID, "taken", sn.Time)
+	if err := s.cluster.Restore(r.Context(), v, sn.ID); err != nil {
+		s.refuse(w, r, "start the restore", err)
 		return
 	}
 	reply(w, http.StatusAccepted, map[string]bool{"started": true})
@@ -355,7 +385,7 @@ func (s *Server) snapshots(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, "list the backups", err)
 		return
 	}
-	list, err := s.cache.get(r.Context(), v.Name, v.LastSync)
+	list, err := s.cache.get(r.Context(), v.Name, v.Changed())
 	if err != nil {
 		s.refuse(w, r, "list the backups", err)
 		return
@@ -464,6 +494,8 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 			name += "-" + path.Base(p)
 		}
 		name += "-" + sn.Time.UTC().Format("2006-01-02-1504") + ".zip"
+	} else if v.Database != "" {
+		name = strings.TrimSuffix(name, ".dump") + "-" + sn.Time.UTC().Format("2006-01-02-1504") + ".dump"
 	}
 	// As long as it takes; the other routes keep the server's timeouts.
 	rc := http.NewResponseController(w)

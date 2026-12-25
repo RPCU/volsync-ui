@@ -17,10 +17,17 @@ var (
 	ErrLocked   = errors.New("the repository is in use, try again in a minute")
 )
 
-// Volume is one VolSync ReplicationSource backed by restic.
+// DatabasePrefix starts the name of a database's repository.
+const DatabasePrefix = "postgres-"
+
+// Volume is something backed up with restic: a VolSync ReplicationSource, or a
+// Postgres database dumped by a CronJob when Database is set. Name is also the
+// name of its repository.
 type Volume struct {
 	Namespace string     `json:"namespace"`
 	Name      string     `json:"name"`
+	Database  string     `json:"database,omitempty"`
+	Restore   *Restore   `json:"restore,omitempty"`
 	PVC       string     `json:"pvc"`
 	Schedule  string     `json:"schedule"`
 	Retention Retention  `json:"retention"`
@@ -32,6 +39,25 @@ type Volume struct {
 	LastSync  *time.Time `json:"lastSync"`
 	NextSync  *time.Time `json:"nextSync"`
 	Duration  string     `json:"duration"`
+}
+
+// Restore is the last restore of a database.
+type Restore struct {
+	Snapshot string     `json:"snapshot"`
+	Running  bool       `json:"running"`
+	Failed   bool       `json:"failed"`
+	Message  string     `json:"message"`
+	Ended    *time.Time `json:"ended"`
+}
+
+// Changed is when the repository last got a new backup, as far as the cluster
+// knows: a restore first saves the current state.
+func (v Volume) Changed() *time.Time {
+	t := v.LastSync
+	if r := v.Restore; r != nil && r.Ended != nil && (t == nil || r.Ended.After(*t)) {
+		t = r.Ended
+	}
+	return t
 }
 
 // Retention is how many backups VolSync keeps.
@@ -52,8 +78,11 @@ type Snapshot struct {
 	Files int64     `json:"files"`
 	Size  int64     `json:"size"`
 	Added int64     `json:"added"`
-	// Kept backups are left alone by VolSync's retention.
+	// Kept backups are left alone by the retention.
 	Kept bool `json:"kept"`
+	// Safety backups were made by a restore, of the state it replaced. They
+	// are kept too.
+	Safety bool `json:"safety"`
 }
 
 // File is an entry of a backup's folder.
@@ -69,7 +98,9 @@ type File struct {
 type Cluster interface {
 	Volumes(ctx context.Context) ([]Volume, error)
 	// Trigger starts a backup now, leaving the schedule as it is.
-	Trigger(ctx context.Context, namespace, name string) error
+	Trigger(ctx context.Context, v Volume) error
+	// Restore starts replacing a database's content with a backup's.
+	Restore(ctx context.Context, v Volume, snapshot string) error
 }
 
 // Store reads and changes a volume's backups. repo is the volume's name.

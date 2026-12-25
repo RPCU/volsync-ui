@@ -100,11 +100,11 @@ func TestOutOfReach(t *testing.T) {
 		"/api/volumes/other/komga-config/backups":              404,
 		vol + "/latest/files":                                  404,
 		vol + "/" + strings.Repeat("0", 64) + "/download":      404,
-		vol + "/" + id + "/files?path=etc":                    400,
+		vol + "/" + id + "/files?path=etc":                     400,
 		vol + "/" + id + "/files?path=/logs/../etc":            400,
-		vol + "/" + id + "/files?path=/logs/":               400,
+		vol + "/" + id + "/files?path=/logs/":                  400,
 		vol + "/" + id + "/download?path=--password-command=x": 400,
-		vol + "/" + id + "/files?path=/logs":              200,
+		vol + "/" + id + "/files?path=/logs":                   200,
 		"/static/index.html":                                   404,
 		"/static/app.js":                                       200,
 	} {
@@ -153,6 +153,7 @@ func TestSignInRequired(t *testing.T) {
 		{"DELETE", x},
 		{"PUT", x + "/kept"},
 		{"DELETE", x + "/kept"},
+		{"POST", x + "/restore?confirm=komga"},
 		{"GET", x + "/files"},
 		{"GET", x + "/download"},
 	} {
@@ -190,5 +191,36 @@ func TestBrokenDownload(t *testing.T) {
 	}
 	if err == nil {
 		t.Error("a truncated download looks complete")
+	}
+}
+
+func TestRestore(t *testing.T) {
+	srv := start(t, nil)
+	const db = "/api/volumes/airtrail/postgres-airtrail/backups"
+	_, body := call(t, srv, "GET", db)
+	var list []backup.Snapshot
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	restore := db + "/" + list[1].ID + "/restore"
+	for _, c := range []struct {
+		path string
+		want int
+	}{
+		{restore, 400},
+		{restore + "?confirm=postgres-airtrail", 400},
+		{vol + "/" + ids(t, srv)[0].ID + "/restore?confirm=komga-config", 400},
+		{db + "/" + strings.Repeat("0", 64) + "/restore?confirm=airtrail", 404},
+		{restore + "?confirm=airtrail", 202},
+		{restore + "?confirm=airtrail", 409},
+		{db, 409},
+	} {
+		if res, body := call(t, srv, "POST", c.path); res.StatusCode != c.want {
+			t.Errorf("%s: %d, want %d: %s", c.path, res.StatusCode, c.want, body)
+		}
+	}
+	res, _ := call(t, srv, "GET", db+"/"+list[1].ID+"/download?path=/dump/airtrail.dump")
+	if d := res.Header.Get("Content-Disposition"); !strings.Contains(d, "airtrail-20") || !strings.HasSuffix(d, ".dump") {
+		t.Errorf("download name: %s", d)
 	}
 }

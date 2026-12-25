@@ -7,6 +7,7 @@ const ICONS = {
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
   download: '<path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14"/>',
   pin: '<path d="M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6"/>',
+  restore: '<path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.5"/>',
   trash: '<path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
 }
 // Markup is only ever built from these constants; names from the cluster or
@@ -61,7 +62,16 @@ function retention(r) {
   if (r.within) parts.push(`within ${r.within}`)
   return parts.join(', ') || 'Everything'
 }
+const title = (v) => v.database ? v.name.replace(/^postgres-/, '') : v.name
+const kind = (v) => v.database ? 'Database' : 'Volume'
+const things = (list) => {
+  const db = list.filter((v) => v.database).length
+  return [list.length - db && plural(list.length - db, 'volume'), db && plural(db, 'database')].filter(Boolean).join(' and ')
+}
+const busy = (v) => v.running || v.restore?.running
+
 function state(v) {
+  if (v.restore?.running) return ['run', 'Restoring']
   if (v.running) return ['run', 'Running']
   if (v.result === 'Failed' || v.message) return ['bad', 'Failed']
   if (v.unreadable) return ['bad', 'Unreadable']
@@ -85,6 +95,7 @@ async function api(path, method = 'GET') {
 const base = (v) => `/api/volumes/${encodeURIComponent(v.namespace)}/${encodeURIComponent(v.name)}/backups`
 const key = (v) => `${v.namespace}/${v.name}`
 
+const FILTERS = { all: () => true, volumes: (v) => !v.database, databases: (v) => !!v.database, running: busy, attention }
 let volumes = null
 let filter = 'all'
 let open = null // { key, view: 'backups' | 'files', snaps, snap, path, files, error }
@@ -101,7 +112,7 @@ function toast(text, bad) {
 
 // Volumes
 function avatar(v) {
-  const app = v.name.split('-')[0]
+  const app = title(v).split('-')[0]
   const img = el('img', { src: `https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/webp/${encodeURIComponent(app)}.webp`, alt: '', loading: 'lazy' })
   img.addEventListener('error', () => img.remove())
   return el('span', { class: 'app', 'aria-hidden': 'true' }, app[0], img)
@@ -112,15 +123,15 @@ function keptAvatar(v) {
   return avatars.get(key(v))
 }
 function backupButton(v, cls = 'btn') {
-  const busy = v.running || starting.has(key(v))
-  return el('button', { class: cls, type: 'button', disabled: busy || v.paused, 'data-key': `run ${key(v)}`, 'aria-label': `Back up ${v.name} now`, onclick: () => create(v) },
-    busy ? 'Backing up…' : 'Back up now')
+  const wait = v.running || starting.has(key(v))
+  return el('button', { class: cls, type: 'button', disabled: wait || busy(v) || v.paused, 'data-key': `run ${key(v)}`, 'aria-label': `Back up ${title(v)} now`, onclick: () => create(v) },
+    wait ? 'Backing up…' : 'Back up now')
 }
 function row(v) {
   const [tone, label] = state(v)
   return el('div', { class: 'row' },
     el('div', { class: 'vol' }, keptAvatar(v),
-      el('div', {}, el('button', { type: 'button', 'data-key': `open ${key(v)}`, onclick: () => show(v) }, v.name), el('span', { class: 'sub' }, v.namespace))),
+      el('div', {}, el('button', { type: 'button', 'data-key': `open ${key(v)}`, onclick: () => show(v) }, title(v)), el('span', { class: 'sub' }, `${kind(v)} · ${v.namespace}`))),
     el('span', { class: `pill ${tone}` }, label),
     el('div', { class: 'when' }, v.newest ? ago(v.newest) : v.loaded ? 'Never' : '…', el('span', { class: 'sub' }, 'Last backup')),
     el('div', { class: 'hide' }, v.running ? 'Now' : v.nextSync ? ago(v.nextSync) : 'Not planned', el('span', { class: 'sub' }, 'Next backup')),
@@ -137,15 +148,15 @@ function redraw(node, ...children) {
 
 function draw() {
   const problems = volumes.filter(attention)
-  const running = volumes.filter((v) => v.running)
+  const running = volumes.filter(busy)
   const reading = volumes.some((v) => !v.loaded)
   const next = volumes.filter((v) => v.nextSync && new Date(v.nextSync) > Date.now()).map((v) => v.nextSync).sort()[0]
   $('hero').dataset.state = problems.length ? 'bad' : 'good'
-  $('headline').textContent = !volumes.length ? 'No volume is backed up yet'
-    : problems.length ? `${plural(problems.length, 'volume needs', 'volumes need')} attention`
-      : `All ${volumes.length} volumes are backed up`
-  $('subline').textContent = problems.length ? problems.slice(0, 4).map((v) => v.name).join(', ') + (problems.length > 4 ? '…' : '')
-    : running.length ? `${plural(running.length, 'backup')} running now`
+  $('headline').textContent = !volumes.length ? 'Nothing is backed up yet'
+    : problems.length ? `${things(problems)} ${problems.length === 1 ? 'needs' : 'need'} attention`
+      : `${things(volumes)} are backed up`
+  $('subline').textContent = problems.length ? problems.slice(0, 4).map(title).join(', ') + (problems.length > 4 ? '…' : '')
+    : running.length ? `${running.map(title).join(', ')} running now`
       : next ? `Next backup ${ago(next)}, at ${clock.format(new Date(next))}` : 'Encrypted and stored off-site'
   const stat = (label, value) => el('div', {}, el('dt', {}, label), el('dd', {}, value))
   const sum = (f) => volumes.reduce((n, v) => n + f(v), 0)
@@ -154,15 +165,15 @@ function draw() {
     stat('Kept for good', reading ? '…' : String(sum((v) => v.kept))),
     stat('Data protected', reading ? '…' : bytes(sum((v) => v.size))))
 
-  const chips = [['all', 'All', volumes.length], ['attention', 'Needs attention', problems.length], ['running', 'Running', running.length]]
+  const chips = [['all', 'All', volumes.length], ['volumes', 'Volumes', volumes.filter((v) => !v.database).length], ['databases', 'Databases', volumes.filter((v) => v.database).length], ['attention', 'Needs attention', problems.length], ['running', 'Running', running.length]]
   redraw($('chips'), ...chips.map(([id, label, n]) => el('button', {
     class: 'chip', type: 'button', 'data-key': id, 'aria-pressed': String(filter === id), onclick: () => { filter = id; draw() },
   }, `${label} ${n}`)))
 
   const text = $('search').value.trim().toLowerCase()
-  const shown = volumes.filter((v) => key(v).includes(text) && (filter === 'all' || (filter === 'running' ? v.running : attention(v))))
+  const shown = volumes.filter((v) => key(v).includes(text) && FILTERS[filter](v))
   redraw($('list'), ...(shown.length ? shown.map(row) : [el('p', { class: 'empty' },
-    text ? `No volume matches “${text}”.` : filter === 'attention' ? 'Nothing needs attention.' : filter === 'running' ? 'No backup is running.' : 'Volumes appear here once Git defines a backup for them.')]))
+    text ? `Nothing matches “${text}”.` : filter === 'attention' ? 'Nothing needs attention.' : filter === 'running' ? 'Nothing is running.' : 'Volumes and databases appear here once Git defines a backup for them.')]))
 }
 
 let timer
@@ -174,7 +185,11 @@ async function refresh() {
     draw()
     for (const v of volumes) {
       if (before.get(key(v))?.running && !v.running) {
-        toast(v.result === 'Failed' ? `The backup of ${v.name} failed.` : `${v.name} is backed up.`, v.result === 'Failed')
+        toast(v.result === 'Failed' ? `The backup of ${title(v)} failed.` : `${title(v)} is backed up.`, v.result === 'Failed')
+        if (open?.key === key(v)) loadBackups(v)
+      }
+      if (before.get(key(v))?.restore?.running && !v.restore?.running) {
+        toast(v.restore?.failed ? `The restore of ${title(v)} failed. Nothing was changed.` : `${title(v)} is restored.`, v.restore?.failed)
         if (open?.key === key(v)) loadBackups(v)
       }
     }
@@ -188,7 +203,7 @@ async function refresh() {
       $('list').replaceChildren(el('p', { class: 'empty' }, 'Trying again in a few seconds.'))
     }
   }
-  const soon = !volumes || starting.size || volumes.some((v) => v.running || !v.loaded)
+  const soon = !volumes || starting.size || volumes.some((v) => busy(v) || !v.loaded)
   timer = setTimeout(refresh, soon ? 2000 : 30000)
 }
 
@@ -198,7 +213,7 @@ async function create(v) {
   if (open?.view === 'backups') drawDrawer()
   try {
     await api(base(v), 'POST')
-    toast(`Backing up ${v.name}…`)
+    toast(`Backing up ${title(v)}…`)
   } catch (e) { toast(e.message, true) }
   starting.delete(key(v))
   refresh()
@@ -238,9 +253,9 @@ function backupsView(v) {
   else list = el('ul', { class: 'items' }, open.snaps.map((s) => snapRow(v, s)))
   return [
     el('div', { class: 'd-head' }, avatar(v),
-      el('div', {}, el('h2', { id: 'drawer-title' }, v.name), el('span', { class: 'sub' }, v.pvc === v.name ? v.namespace : `${v.namespace}, disk “${v.pvc}”`)),
+      el('div', {}, el('h2', { id: 'drawer-title' }, title(v)), el('span', { class: 'sub' }, v.database ? `Postgres database “${v.database}”` : v.pvc === v.name ? `Volume · ${v.namespace}` : `Volume “${v.pvc}” · ${v.namespace}`)),
       el('span', { class: `pill ${tone}` }, label), closeButton()),
-    el('div', { class: 'd-body' },
+    el('div', { class: 'd-body' }, v.restore ? restoreNote(v) : null,
       (v.result === 'Failed' || v.message) && !v.running ? el('p', { class: 'alert' }, v.message || 'The last backup failed. The log below says why.') : null,
       el('dl', { class: 'facts' },
         fact('Schedule', schedule(v.schedule)), fact('Next backup', v.nextSync && !v.running ? dateTime.format(new Date(v.nextSync)) : v.running ? 'Running now' : 'Not planned'),
@@ -251,14 +266,29 @@ function backupsView(v) {
       v.log ? el('details', {}, el('summary', {}, 'Log of the last run'), el('pre', {}, v.log)) : null),
   ]
 }
+function restoreNote(v) {
+  const r = v.restore
+  const from = open.snaps?.find((s) => s.id === r.snapshot)
+  const source = from ? `the backup of ${dateTime.format(new Date(from.time))}` : 'a backup'
+  if (r.running) return el('p', { class: 'alert info' }, el('strong', {}, `Restoring ${source}`), ' The current state is saved first, then replaced in one go.')
+  if (Date.now() - new Date(r.ended) > 7 * 86400e3) return null
+  if (r.failed) return el('div', { class: 'alert' }, el('strong', {}, `The restore failed ${ago(r.ended)}. The database was not changed.`), r.message ? el('pre', {}, r.message) : null)
+  return el('p', { class: 'alert info' }, el('strong', {}, `Restored from ${source}, ${ago(r.ended)}.`),
+    ' To undo it, restore the backup marked “Before restore”. Restart the app if it misbehaves, above all if it was updated since that backup.')
+}
 function snapRow(v, s) {
   const when = dateTime.format(new Date(s.time))
   const act = (name, title, handler, more = {}) => el('button', { class: 'icon-btn', type: 'button', title, 'aria-label': `${title}: ${when}`, 'data-key': `${name} ${s.id}`, disabled: s.busy, onclick: handler, ...more }, icon(name))
   return el('li', { class: 'snap', 'aria-busy': s.busy ? 'true' : null },
-    el('div', {}, el('strong', {}, when), s.kept ? el('span', { class: 'tag' }, 'Kept') : null,
-      el('span', { class: 'sub num' }, `${ago(s.time)} · ${bytes(s.size)} · ${plural(s.files, 'file')}`)),
-    act('folder', 'Browse files', () => browse(v, s, '/')),
-    downloadLink(v, s, '/', true, 'Download everything (.zip)', when),
+    el('div', {}, el('strong', {}, when), s.kept ? el('span', { class: 'tag' }, s.safety ? 'Before restore' : 'Kept') : null,
+      el('span', { class: 'sub num' }, `${ago(s.time)} · ${bytes(s.size)}${v.database ? '' : ` · ${plural(s.files, 'file')}`}`)),
+    v.database ? [
+      act('restore', 'Restore this backup', () => confirmRestore(v, s), { disabled: s.busy || busy(v) }),
+      downloadLink(v, s, `/dump/${v.database}.dump`, false, 'Download the dump', when),
+    ] : [
+      act('folder', 'Browse files', () => browse(v, s, '/')),
+      downloadLink(v, s, '/', true, 'Download everything (.zip)', when),
+    ],
     act('pin', s.kept ? 'Stop keeping' : 'Keep until deleted', () => keep(v, s), { 'aria-pressed': String(s.kept) }),
     act('trash', 'Delete', () => confirmDelete(v, s), { class: 'icon-btn delete' }))
 }
@@ -281,12 +311,35 @@ function confirmDelete(v, s) {
   const box = $('confirm')
   box.replaceChildren(
     el('h2', { id: 'confirm-title' }, 'Delete this backup?'),
-    el('p', {}, `${v.name}, ${dateTime.format(new Date(s.time))}. This can’t be undone. The app’s live data isn’t touched.`),
-    ...(last ? [el('p', { class: 'strong' }, 'It is the only backup of this volume. Nothing will be left to restore from.')] : []),
+    el('p', {}, `${title(v)}, ${dateTime.format(new Date(s.time))}. This can’t be undone. The app’s live data isn’t touched.`),
+    ...(last ? [el('p', { class: 'strong' }, 'It is the only one. Nothing will be left to restore from.')] : []),
     el('div', { class: 'modal-act' },
       el('button', { class: 'btn', type: 'button', autofocus: true, onclick: () => box.close() }, 'Cancel'),
       el('button', { class: 'btn danger', type: 'button', onclick: () => { box.close(); write(v, s, 'DELETE', '', 'Backup deleted.') } }, 'Delete backup')))
   box.showModal()
+}
+
+function confirmRestore(v, s) {
+  const box = $('confirm')
+  const input = el('input', { type: 'text', id: 'confirm-name', autocomplete: 'off', spellcheck: 'false', autofocus: true })
+  const go = el('button', { class: 'btn danger', type: 'submit', disabled: true }, 'Replace and restore')
+  input.addEventListener('input', () => { go.disabled = input.value.trim() !== v.database })
+  const form = el('form', { onsubmit: (e) => { e.preventDefault(); if (!go.disabled) { box.close(); restore(v, s) } } },
+    el('h2', { id: 'confirm-title' }, `Put ${title(v)} back to ${dateTime.format(new Date(s.time))}?`),
+    el('p', {}, `Everything the app saved since then (${ago(s.time)}) is replaced.`),
+    el('p', {}, 'The current state is backed up first, so you can undo this. If anything goes wrong, the database stays as it is. Stop the app before if you can: what it writes meanwhile is lost.'),
+    el('label', { for: 'confirm-name' }, 'Type ', el('code', {}, v.database), ' to confirm'), input,
+    el('div', { class: 'modal-act' }, el('button', { class: 'btn', type: 'button', onclick: () => box.close() }, 'Cancel'), go))
+  box.replaceChildren(form)
+  box.showModal()
+}
+async function restore(v, s) {
+  try {
+    await api(`${base(v)}/${s.id}/restore?${new URLSearchParams({ confirm: v.database })}`, 'POST')
+    toast(`Restoring ${title(v)}…`)
+  } catch (e) { toast(e.message, true) }
+  $('drawer').scrollTop = 0
+  refresh()
 }
 
 // Files of a backup

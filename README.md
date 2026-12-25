@@ -1,17 +1,19 @@
 # volsync-ui
 
 A web page for the backups [VolSync](https://volsync.readthedocs.io) makes with
-restic: see what is protected, back a volume up now, browse, download, keep or
-delete a backup.
+restic, and for the Postgres databases dumped by CronJobs: see what is
+protected, back it up now, browse, download, keep or delete a backup, and put a
+database back to one.
 
 What is backed up, when and for how long is defined in Git, by the
-`ReplicationSource`s. This app never changes that.
+`ReplicationSource`s and CronJobs. This app never changes that.
 
 | Action | What happens |
 | --- | --- |
 | Back up now | Sets a manual trigger on the `ReplicationSource`, removes it once VolSync has started. The schedule isn't touched. At most three run at once. |
 | Browse, download | `restic ls` and `restic dump`: a file as is, a folder as a `.zip`. |
 | Keep | Changes the backup's host name from `volsync` to `kept` (`restic rewrite`). VolSync's retention only looks at `volsync`, and its restores accept any host. |
+| Restore (databases) | Starts a Job from the suspended CronJob `postgres-restore`: saves the current state, then replaces the content in one transaction. The user types the database's name. |
 | Delete | `restic forget`. The space comes back at VolSync's next weekly prune. |
 
 Only members of one OpenID Connect group get in. Each creation, deletion,
@@ -39,4 +41,9 @@ devenv shell -- go run .    # http://127.0.0.1:8080, made-up data, no login
 | `VOLSYNC_UI_DEMO` | `true`: made-up volumes, no login, no cluster. |
 
 It runs in the cluster, with a ServiceAccount allowed to `get`, `list` and
-`patch` `replicationsources.volsync.backube`.
+`patch` `replicationsources.volsync.backube`, to `list` cronjobs, jobs and pods, to
+`get` cronjobs and to `create` jobs.
+
+**Creating jobs is a powerful right.** Pair it with an admission policy that only
+accepts copies of `postgres-backup` and `postgres-restore`, like the one in
+atlas' `infrastructure/backups/postgres/policy.yaml`.

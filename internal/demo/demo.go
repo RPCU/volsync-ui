@@ -41,6 +41,8 @@ func New() *Demo {
 		{"media", "radarr-config", 164_000_000},
 		{"media", "sonarr-config", 231_000_000},
 		{"ntfy", "ntfy-data", 4_100_000},
+		{"airtrail", "postgres-airtrail", 12_400_000},
+		{"dawarich", "postgres-dawarich", 141_000_000},
 	} {
 		last := now.Add(-time.Duration(3+i) * time.Hour)
 		next := last.Add(24 * time.Hour)
@@ -49,6 +51,9 @@ func New() *Demo {
 			Schedule:  fmt.Sprintf("%d %d * * *", last.Minute(), last.Hour()),
 			Retention: backup.Retention{Daily: 7, Weekly: 4}, LastSync: &last, NextSync: &next,
 			Log: "using parent snapshot 8c0403a9\nprocessed 454 files\nRestic completed in 3s",
+		}
+		if db, ok := strings.CutPrefix(v.name, backup.DatabasePrefix); ok {
+			vol.Database = db
 		}
 		if v.name == "sonarr-config" {
 			vol.Result, vol.Log = "Failed", "Fatal: unable to open repository: connection refused"
@@ -84,7 +89,8 @@ func (d *Demo) volume(name string) *backup.Volume {
 }
 
 // Trigger implements backup.Cluster.
-func (d *Demo) Trigger(_ context.Context, _, name string) error {
+func (d *Demo) Trigger(_ context.Context, vol backup.Volume) error {
+	name := vol.Name
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := d.volume(name)
@@ -106,6 +112,28 @@ func (d *Demo) Trigger(_ context.Context, _, name string) error {
 			s.Size = d.snaps[name][0].Size
 		}
 		d.snaps[name] = slices.Insert(d.snaps[name], 0, s)
+	})
+	return nil
+}
+
+// Restore implements backup.Cluster.
+func (d *Demo) Restore(_ context.Context, vol backup.Volume, snapshot string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v := d.volume(vol.Name)
+	if v == nil {
+		return backup.ErrNotFound
+	}
+	v.Restore = &backup.Restore{Snapshot: snapshot, Running: true}
+	time.AfterFunc(runTime, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		now := time.Now().UTC()
+		v.Restore = &backup.Restore{Snapshot: snapshot, Ended: &now}
+		d.next++
+		s := d.snaps[vol.Name][0]
+		s.ID, s.Time, s.Kept, s.Safety = id(d.next), now.Add(-runTime), true, true
+		d.snaps[vol.Name] = slices.Insert(d.snaps[vol.Name], 0, s)
 	})
 	return nil
 }

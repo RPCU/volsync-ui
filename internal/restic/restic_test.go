@@ -106,6 +106,13 @@ func TestStore(t *testing.T) {
 	}
 }
 
+func TestSafetyBackups(t *testing.T) {
+	list, err := parseSnapshots([]byte(`[{"id":"a","hostname":"before-restore"},{"id":"b","hostname":"postgres-backup"},{"id":"c","hostname":"kept"}]`))
+	if err != nil || !list[0].Safety || !list[0].Kept || list[1].Safety || list[1].Kept || list[2].Safety || !list[2].Kept {
+		t.Errorf("%+v, %v", list, err)
+	}
+}
+
 func TestNoRepository(t *testing.T) {
 	s := repository(t)
 	if list, err := s.Snapshots(t.Context(), "none"); err != nil || len(list) != 0 {

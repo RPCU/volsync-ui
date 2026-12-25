@@ -17,9 +17,13 @@ restic is missing.
 
 ## Rules
 
-- **Git owns the configuration.** The only write to the cluster is
-  `spec.trigger.manual`, always removed again: while it is set VolSync ignores
+- **Git owns the configuration.** Besides those Jobs, the only write to the
+  cluster is `spec.trigger.manual`, always removed again: while it is set VolSync ignores
   the schedule. `CleanLeftovers` covers a pod that died in between.
+- Databases (`internal/kube/database.go`) come from the CronJobs named
+  `postgres-backup`. Jobs are started with the CronJob's pod spec **unchanged**:
+  atlas' admission policy compares it. How a restore works is defined in atlas
+  (`infrastructure/backups/postgres/base/restore.sh`), not here.
 - A request only reaches a repository through a ReplicationSource that exists
   (`Server.volume`) and a snapshot ID found in it. The bucket also holds
   database and Vault backups: keep them out of reach.
