@@ -257,8 +257,8 @@ function snapRow(v, s) {
   return el('li', { class: 'snap', 'aria-busy': s.busy ? 'true' : null },
     el('div', {}, el('strong', {}, when), s.kept ? el('span', { class: 'tag' }, 'Kept') : null,
       el('span', { class: 'sub num' }, `${ago(s.time)} · ${bytes(s.size)} · ${plural(s.files, 'file')}`)),
-    act('folder', 'Browse files', () => browse(v, s, '/data')),
-    downloadLink(v, s, '/data', true, 'Download everything (.zip)', when),
+    act('folder', 'Browse files', () => browse(v, s, '/')),
+    downloadLink(v, s, '/', true, 'Download everything (.zip)', when),
     act('pin', s.kept ? 'Stop keeping' : 'Keep until deleted', () => keep(v, s), { 'aria-pressed': String(s.kept) }),
     act('trash', 'Delete', () => confirmDelete(v, s), { class: 'icon-btn delete' }))
 }
@@ -299,10 +299,10 @@ async function browse(v, s, path) {
 }
 function filesView(v) {
   const { snap, path, files, error } = open
-  const parts = path.split('/').slice(1)
+  const parts = ['', ...path.split('/').filter(Boolean)] // the first one is the root
   const crumbs = parts.flatMap((p, i) => {
     const name = i === 0 ? v.name : p
-    const to = `/${parts.slice(0, i + 1).join('/')}`
+    const to = parts.slice(0, i + 1).join('/') || '/'
     return [i ? '/' : null, i === parts.length - 1 ? el('span', { 'aria-current': 'page' }, name) : el('button', { type: 'button', onclick: () => browse(v, snap, to) }, name)]
   })
   let list

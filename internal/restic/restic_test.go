@@ -35,18 +35,19 @@ func repository(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	for _, day := range []string{"01 08:00:00", "01 20:00:00", "02 08:00:00"} {
-		if err := s.run(t.Context(), "vol", io.Discard, "backup", "--host", volsyncHost, "--time", "2026-12-"+day, src); err != nil {
-			t.Fatal(err)
+		// Like VolSync's mover: "." from inside the volume.
+		cmd := exec.Command("restic", "--repo", s.base+"/vol", "backup", "--host", volsyncHost, "--time", "2026-12-"+day, ".")
+		cmd.Dir, cmd.Env = src, s.env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
 		}
 	}
-	t.Setenv("SRC", src)
 	return s
 }
 
 func TestStore(t *testing.T) {
 	s := repository(t)
 	ctx := t.Context()
-	src := os.Getenv("SRC")
 
 	list, err := s.Snapshots(ctx, "vol")
 	if err != nil || len(list) != 3 {
@@ -56,21 +57,21 @@ func TestStore(t *testing.T) {
 		t.Errorf("unexpected first backup: %+v", list[0])
 	}
 
-	files, err := s.Files(ctx, "vol", list[0].ID, src)
+	files, err := s.Files(ctx, "vol", list[0].ID, "/")
 	if err != nil || len(files) != 1 || !files[0].Dir || files[0].Name != "sub" {
 		t.Fatalf("root: %+v, %v", files, err)
 	}
-	files, err = s.Files(ctx, "vol", list[0].ID, src+"/sub")
+	files, err = s.Files(ctx, "vol", list[0].ID, "/sub")
 	if err != nil || len(files) != 1 || files[0].Name != "a b.txt" || files[0].Size != 5 {
 		t.Fatalf("sub: %+v, %v", files, err)
 	}
 
 	var out bytes.Buffer
-	if err := s.Dump(ctx, "vol", list[0].ID, src+"/sub/a b.txt", &out); err != nil || out.String() != "hello" {
+	if err := s.Dump(ctx, "vol", list[0].ID, "/sub/a b.txt", &out); err != nil || out.String() != "hello" {
 		t.Fatalf("file: %q, %v", out.String(), err)
 	}
 	out.Reset()
-	if err := s.Dump(ctx, "vol", list[0].ID, src, &out); err != nil {
+	if err := s.Dump(ctx, "vol", list[0].ID, "/", &out); err != nil {
 		t.Fatal(err)
 	}
 	z, err := zip.NewReader(bytes.NewReader(out.Bytes()), int64(out.Len()))
@@ -110,7 +111,7 @@ func TestNoRepository(t *testing.T) {
 	if list, err := s.Snapshots(t.Context(), "none"); err != nil || len(list) != 0 {
 		t.Errorf("Snapshots: %v, %v", list, err)
 	}
-	if _, err := s.Files(t.Context(), "none", "latest", "/data"); !errors.Is(err, backup.ErrNotFound) {
+	if _, err := s.Files(t.Context(), "none", "latest", "/"); !errors.Is(err, backup.ErrNotFound) {
 		t.Errorf("Files: %v", err)
 	}
 }

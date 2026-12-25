@@ -124,7 +124,7 @@ func (d *Demo) Files(_ context.Context, _, _, dir string) ([]backup.File, error)
 		return backup.File{Name: name, Path: path.Join(dir, name), Dir: isDir, Size: size, Time: at}
 	}
 	files := []backup.File{file("config.xml", false, 812), file("database.sqlite", false, 9_830_400), file("server.log", false, 40_210)}
-	if strings.Count(dir, "/") < 3 {
+	if strings.Count(dir, "/") < 2 {
 		files = slices.Insert(files, 0, file("covers", true, 0), file("logs", true, 0))
 	}
 	return files, nil
@@ -137,7 +137,7 @@ func (d *Demo) Dump(_ context.Context, repo, _, p string, w io.Writer) error {
 		return err
 	}
 	z := zip.NewWriter(w)
-	f, err := z.Create("data/readme.txt")
+	f, err := z.Create("readme.txt")
 	if err != nil {
 		return err
 	}

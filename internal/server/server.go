@@ -31,8 +31,8 @@ const (
 	// disks to a worker, and a worker VM only has so many slots.
 	maxRunning   = 3
 	writeTimeout = 5 * time.Minute
-	// dataRoot is where VolSync mounts the volume when it backs it up.
-	dataRoot = "/data"
+	// root of a backup: VolSync backs up "." from inside the volume.
+	root = "/"
 )
 
 var snapshotID = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -398,17 +398,17 @@ func (s *Server) setKept(kept bool) http.HandlerFunc {
 	}
 }
 
-// dataPath reads ?path=, a clean absolute path inside the backup.
-func dataPath(r *http.Request) (string, bool) {
+// pathIn reads ?path=, a clean absolute path inside the backup.
+func pathIn(r *http.Request) (string, bool) {
 	p := r.URL.Query().Get("path")
 	if p == "" {
-		return dataRoot, true
+		return root, true
 	}
-	return p, path.Clean(p) == p && !strings.ContainsRune(p, 0) && (p == dataRoot || strings.HasPrefix(p, dataRoot+"/"))
+	return p, path.IsAbs(p) && path.Clean(p) == p && !strings.ContainsRune(p, 0)
 }
 
 func (s *Server) files(w http.ResponseWriter, r *http.Request) {
-	p, ok := dataPath(r)
+	p, ok := pathIn(r)
 	if !ok {
 		fail(w, http.StatusBadRequest, "This folder isn't part of the backup.")
 		return
@@ -445,7 +445,7 @@ func (f *firstWrite) Write(b []byte) (int, error) {
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
-	p, ok := dataPath(r)
+	p, ok := pathIn(r)
 	if !ok {
 		fail(w, http.StatusBadRequest, "This file isn't part of the backup.")
 		return
@@ -458,9 +458,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "download", v, "backup", sn.ID, "taken", sn.Time, "path", p)
 
 	name := path.Base(p)
-	if r.URL.Query().Get("dir") == "1" || p == dataRoot {
+	if r.URL.Query().Get("dir") == "1" || p == root {
 		name = v.Name
-		if p != dataRoot {
+		if p != root {
 			name += "-" + path.Base(p)
 		}
 		name += "-" + sn.Time.UTC().Format("2006-01-02-1504") + ".zip"
