@@ -68,6 +68,7 @@ func newServer(ctx context.Context, cfg config.Config, log *slog.Logger) (*serve
 		return nil, err
 	}
 	go cluster.CleanLeftovers(ctx, log)
+	go cluster.RunRestores(ctx, log, store)
 	return server.New(cfg, log, cluster, store, a)
 }
 

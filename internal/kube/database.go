@@ -254,11 +254,11 @@ func (c *Client) failureLog(ctx context.Context, j job) string {
 }
 
 // Restore implements backup.Cluster.
-func (c *Client) Restore(ctx context.Context, v backup.Volume, snapshot string) error {
+func (c *Client) Restore(ctx context.Context, v backup.Volume, s backup.Snapshot) error {
 	if v.Database == "" {
-		return errors.New("only databases can be restored")
+		return c.restoreVolume(ctx, v, s.Time)
 	}
-	return c.startJob(ctx, v, restoreJob, snapshot)
+	return c.startJob(ctx, v, restoreJob, s.ID)
 }
 
 // startJob copies the CronJob's template, like `kubectl create job --from`.

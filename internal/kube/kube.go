@@ -39,6 +39,8 @@ type Client struct {
 	token func() (string, error)
 	http  *http.Client
 	poll  time.Duration
+
+	restorePoll time.Duration
 }
 
 // InCluster builds a client from the pod's ServiceAccount.
@@ -67,6 +69,8 @@ func InCluster() (*Client, error) {
 			Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
 		},
 		poll: time.Second,
+
+		restorePoll: restorePoll,
 	}, nil
 }
 
@@ -201,8 +205,18 @@ func (c *Client) Volumes(ctx context.Context) ([]backup.Volume, error) {
 	if err != nil {
 		return nil, err
 	}
+	restores, err := c.restores(ctx)
+	if err != nil {
+		return nil, err
+	}
+	last := map[string]*backup.Restore{}
+	for _, d := range restores {
+		last[d.key()] = d.restore()
+	}
 	for _, s := range items {
-		out = append(out, s.volume())
+		v := s.volume()
+		v.Restore = last[v.Namespace+"/"+v.Name]
+		out = append(out, v)
 	}
 	slices.SortFunc(out, func(a, b backup.Volume) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil

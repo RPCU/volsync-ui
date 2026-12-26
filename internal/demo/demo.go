@@ -117,19 +117,28 @@ func (d *Demo) Trigger(_ context.Context, vol backup.Volume) error {
 }
 
 // Restore implements backup.Cluster.
-func (d *Demo) Restore(_ context.Context, vol backup.Volume, snapshot string) error {
+func (d *Demo) Restore(_ context.Context, vol backup.Volume, sn backup.Snapshot) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v := d.volume(vol.Name)
 	if v == nil {
 		return backup.ErrNotFound
 	}
-	v.Restore = &backup.Restore{Snapshot: snapshot, Running: true}
+	v.Restore = &backup.Restore{Taken: &sn.Time, Running: true}
+	if vol.Database == "" {
+		for i, step := range []string{"stopping", "saving", "restoring", "starting"} {
+			time.AfterFunc(time.Duration(i)*runTime/4, func() {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				v.Restore = &backup.Restore{Taken: &sn.Time, Running: true, Step: step}
+			})
+		}
+	}
 	time.AfterFunc(runTime, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		now := time.Now().UTC()
-		v.Restore = &backup.Restore{Snapshot: snapshot, Ended: &now}
+		v.Restore = &backup.Restore{Taken: &sn.Time, Ended: &now}
 		d.next++
 		s := d.snaps[vol.Name][0]
 		s.ID, s.Time, s.Kept, s.Safety = id(d.next), now.Add(-runTime), true, true
@@ -192,3 +201,6 @@ func (d *Demo) SetKept(_ context.Context, repo, id string, kept bool) error {
 	}
 	return nil
 }
+
+// MarkSafety implements backup.Store.
+func (d *Demo) MarkSafety(context.Context, string, time.Time) error { return nil }

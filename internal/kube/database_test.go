@@ -103,11 +103,8 @@ func TestStartJobs(t *testing.T) {
 	if err := c.Trigger(t.Context(), v); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Restore(t.Context(), v, "abc"); err != nil {
+	if err := c.Restore(t.Context(), v, backup.Snapshot{ID: "abc"}); err != nil {
 		t.Fatal(err)
-	}
-	if err := c.Restore(t.Context(), backup.Volume{Namespace: "ns", Name: "vol"}, "abc"); err == nil {
-		t.Error("restored a volume")
 	}
 	if len(b.posted) != 2 {
 		t.Fatalf("%q", b.posted)

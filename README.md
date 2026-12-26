@@ -14,6 +14,7 @@ What is backed up, when and for how long is defined in Git, by the
 | Browse, download | `restic ls` and `restic dump`: a file as is, a folder as a `.zip`. |
 | Keep | Changes the backup's host name from `volsync` to `kept` (`restic rewrite`). VolSync's retention only looks at `volsync`, and its restores accept any host. |
 | Restore (databases) | Starts a Job from the suspended CronJob `postgres-restore`: saves the current state, then replaces the content in one transaction. The user types the database's name. |
+| Restore (volumes) | Stops the app, backs up the current files, restores them with a `ReplicationDestination`, starts the app. The app's Deployment is never changed, see below. The user types the volume's name. |
 | Delete | `restic forget`. The space comes back at VolSync's next weekly prune. |
 
 Only members of one OpenID Connect group get in. Each creation, deletion,
@@ -41,8 +42,16 @@ devenv shell -- go run .    # http://127.0.0.1:8080, made-up data, no login
 | `VOLSYNC_UI_DEMO` | `true`: made-up volumes, no login, no cluster. |
 
 It runs in the cluster, with a ServiceAccount allowed to `get`, `list` and
-`patch` `replicationsources.volsync.backube`, to `list` cronjobs, jobs and pods, to
-`get` cronjobs and to `create` jobs.
+`patch` `replicationsources.volsync.backube`, to `list`, `create`, `patch` and
+`delete` `replicationdestinations.volsync.backube`, to `list` cronjobs, jobs and
+pods, to `get` cronjobs, to `create` jobs and to `delete` pods.
+
+**Restoring volumes needs the admission policies** in atlas'
+`infrastructure/backups/volumes/policy.yaml`. Scaling the app to zero would be
+undone by whatever manages it. Instead, one policy holds every new pod that uses
+the volume while its `ReplicationDestination` is labelled
+`volsync-ui.rpcu.io/restore: "true"`; deleting the app's pod then stops it. The
+others limit what this app may restore and delete.
 
 **Creating jobs is a powerful right.** Pair it with an admission policy that only
 accepts copies of `postgres-backup` and `postgres-restore`, like the one in
