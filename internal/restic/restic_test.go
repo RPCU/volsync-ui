@@ -122,3 +122,24 @@ func TestNoRepository(t *testing.T) {
 		t.Errorf("Files: %v", err)
 	}
 }
+
+func TestMarkSafety(t *testing.T) {
+	s := repository(t)
+	ctx := t.Context()
+	list, err := s.Snapshots(ctx, "vol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkSafety(ctx, "vol", list[0].Time); !errors.Is(err, backup.ErrNotFound) {
+		t.Errorf("marked an older backup: %v", err)
+	}
+	for range 2 { // again after a restart
+		if err := s.MarkSafety(ctx, "vol", list[1].Time); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := s.Snapshots(ctx, "vol")
+	if err != nil || len(after) != 3 || !after[0].Safety || after[1].Safety || !after[0].Time.Equal(list[0].Time) {
+		t.Errorf("%+v, %v", after, err)
+	}
+}

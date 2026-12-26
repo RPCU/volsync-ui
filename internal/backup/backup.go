@@ -41,9 +41,12 @@ type Volume struct {
 	Duration  string     `json:"duration"`
 }
 
-// Restore is the last restore of a database.
+// Restore is the last restore of a volume or a database. A volume's is known by
+// the backup's date, which stays the same when the backup is kept or released.
 type Restore struct {
-	Snapshot string     `json:"snapshot"`
+	Snapshot string     `json:"snapshot,omitempty"`
+	Taken    *time.Time `json:"taken,omitempty"`
+	Step     string     `json:"step,omitempty"`
 	Running  bool       `json:"running"`
 	Failed   bool       `json:"failed"`
 	Message  string     `json:"message"`
@@ -99,8 +102,18 @@ type Cluster interface {
 	Volumes(ctx context.Context) ([]Volume, error)
 	// Trigger starts a backup now, leaving the schedule as it is.
 	Trigger(ctx context.Context, v Volume) error
-	// Restore starts replacing a database's content with a backup's.
-	Restore(ctx context.Context, v Volume, snapshot string) error
+	// Restore starts replacing the content with a backup's. A volume's app is
+	// stopped meanwhile.
+	Restore(ctx context.Context, v Volume, s Snapshot) error
+}
+
+// AsOf is the date that makes VolSync restore a backup taken at t: it takes the
+// last one up to that date, which has no fractions of a second.
+func AsOf(t time.Time) time.Time {
+	if u := t.UTC().Truncate(time.Second); u.Equal(t) {
+		return u
+	}
+	return t.UTC().Truncate(time.Second).Add(time.Second)
 }
 
 // Store reads and changes a volume's backups. repo is the volume's name.
@@ -111,4 +124,7 @@ type Store interface {
 	Dump(ctx context.Context, repo, id, path string, w io.Writer) error
 	Delete(ctx context.Context, repo, id string) error
 	SetKept(ctx context.Context, repo, id string, kept bool) error
+	// MarkSafety marks the newest backup, which must be from after the given
+	// date, as the state a restore replaced.
+	MarkSafety(ctx context.Context, repo string, after time.Time) error
 }

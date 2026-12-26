@@ -132,6 +132,21 @@ func (s *Store) Snapshots(ctx context.Context, repo string) ([]backup.Snapshot, 
 	return parseSnapshots(out.Bytes())
 }
 
+// MarkSafety implements backup.Store.
+func (s *Store) MarkSafety(ctx context.Context, repo string, after time.Time) error {
+	list, err := s.Snapshots(ctx, repo)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(list) == 0 || !list[0].Time.After(after):
+		return backup.ErrNotFound
+	case list[0].Safety:
+		return nil // done before a restart of this app
+	}
+	return s.run(ctx, repo, io.Discard, "rewrite", "--retry-lock", "1m", "--forget", "--new-host", safetyHost, "--", list[0].ID)
+}
+
 func parseSnapshots(b []byte) ([]backup.Snapshot, error) {
 	var raw []snapshot
 	if err := json.Unmarshal(b, &raw); err != nil {

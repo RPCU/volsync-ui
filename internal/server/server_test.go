@@ -209,7 +209,7 @@ func TestRestore(t *testing.T) {
 	}{
 		{restore, 400},
 		{restore + "?confirm=postgres-airtrail", 400},
-		{vol + "/" + ids(t, srv)[0].ID + "/restore?confirm=komga-config", 400},
+		{vol + "/" + ids(t, srv)[0].ID + "/restore?confirm=komga", 400},
 		{db + "/" + strings.Repeat("0", 64) + "/restore?confirm=airtrail", 404},
 		{restore + "?confirm=airtrail", 202},
 		{restore + "?confirm=airtrail", 409},
@@ -222,5 +222,30 @@ func TestRestore(t *testing.T) {
 	res, _ := call(t, srv, "GET", db+"/"+list[1].ID+"/download?path=/dump/airtrail.dump")
 	if d := res.Header.Get("Content-Disposition"); !strings.Contains(d, "airtrail-20") || !strings.HasSuffix(d, ".dump") {
 		t.Errorf("download name: %s", d)
+	}
+}
+
+func TestRestoreVolume(t *testing.T) {
+	srv := start(t, nil)
+	chosen := ids(t, srv)[1]
+	path := vol + "/" + chosen.ID + "/restore?confirm=komga-config"
+	if res, body := call(t, srv, "POST", path); res.StatusCode != 202 {
+		t.Fatalf("%d %s", res.StatusCode, body)
+	}
+	// The cleanup after the safety backup must leave it alone.
+	if got := ids(t, srv)[1]; !got.Kept || !got.Time.Equal(chosen.Time) {
+		t.Errorf("the chosen backup isn't kept: %+v", got)
+	}
+	if res, _ := call(t, srv, "POST", path); res.StatusCode != 409 {
+		t.Errorf("a second restore: %d", res.StatusCode)
+	}
+	const other = "/api/volumes/ntfy/ntfy-data/backups"
+	_, body := call(t, srv, "GET", other)
+	var list []backup.Snapshot
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := call(t, srv, "POST", other+"/"+list[0].ID+"/restore?confirm=ntfy-data"); res.StatusCode != 409 {
+		t.Errorf("a restore of another volume meanwhile: %d", res.StatusCode)
 	}
 }

@@ -63,6 +63,7 @@ function retention(r) {
   return parts.join(', ') || 'Everything'
 }
 const title = (v) => v.database ? v.name.replace(/^postgres-/, '') : v.name
+const typed = (v) => v.database || v.name // to confirm a restore
 const kind = (v) => v.database ? 'Database' : 'Volume'
 const things = (list) => {
   const db = list.filter((v) => v.database).length
@@ -189,7 +190,7 @@ async function refresh() {
         if (open?.key === key(v)) loadBackups(v)
       }
       if (before.get(key(v))?.restore?.running && !v.restore?.running) {
-        toast(v.restore?.failed ? `The restore of ${title(v)} failed. Nothing was changed.` : `${title(v)} is restored.`, v.restore?.failed)
+        toast(v.restore?.failed ? `The restore of ${title(v)} failed.` : `${title(v)} is restored.`, v.restore?.failed)
         if (open?.key === key(v)) loadBackups(v)
       }
     }
@@ -268,13 +269,21 @@ function backupsView(v) {
 }
 function restoreNote(v) {
   const r = v.restore
-  const from = open.snaps?.find((s) => s.id === r.snapshot)
+  const from = open.snaps?.find((s) => s.id === r.snapshot || (r.taken && s.time === r.taken))
   const source = from ? `the backup of ${dateTime.format(new Date(from.time))}` : 'a backup'
+  if (r.running && !v.database) return el('p', { class: 'alert info' }, el('strong', {}, `Restoring ${source}. `), STEPS[r.step] || '', ' You can close this page.')
   if (r.running) return el('p', { class: 'alert info' }, el('strong', {}, `Restoring ${source}`), ' The current state is saved first, then replaced in one go.')
   if (Date.now() - new Date(r.ended) > 7 * 86400e3) return null
-  if (r.failed) return el('div', { class: 'alert' }, el('strong', {}, `The restore failed ${ago(r.ended)}. The database was not changed.`), r.message ? el('pre', {}, r.message) : null)
+  if (r.failed) return el('div', { class: 'alert' }, el('strong', {}, `The restore failed ${ago(r.ended)}. ${v.database ? 'The database was not changed.' : 'The app was started again.'}`), r.message ? el('pre', {}, r.message) : null)
   return el('p', { class: 'alert info' }, el('strong', {}, `Restored from ${source}, ${ago(r.ended)}.`),
-    ' To undo it, restore the backup marked “Before restore”. Restart the app if it misbehaves, above all if it was updated since that backup.')
+    v.database ? ' To undo it, restore the backup marked “Before restore”. Restart the app if it misbehaves, above all if it was updated since that backup.'
+      : ' To undo it, restore the backup marked “Before restore”.')
+}
+const STEPS = {
+  stopping: 'Step 1 of 4: stopping the app.',
+  saving: 'Step 2 of 4: backing up the current state.',
+  restoring: 'Step 3 of 4: putting the files back.',
+  starting: 'Step 4 of 4: starting the app.',
 }
 function snapRow(v, s) {
   const when = dateTime.format(new Date(s.time))
@@ -282,8 +291,8 @@ function snapRow(v, s) {
   return el('li', { class: 'snap', 'aria-busy': s.busy ? 'true' : null },
     el('div', {}, el('strong', {}, when), s.kept ? el('span', { class: 'tag' }, s.safety ? 'Before restore' : 'Kept') : null,
       el('span', { class: 'sub num' }, `${ago(s.time)} · ${bytes(s.size)}${v.database ? '' : ` · ${plural(s.files, 'file')}`}`)),
+    act('restore', 'Restore this backup', () => confirmRestore(v, s), { disabled: s.busy || busy(v) }),
     v.database ? [
-      act('restore', 'Restore this backup', () => confirmRestore(v, s), { disabled: s.busy || busy(v) }),
       downloadLink(v, s, `/dump/${v.database}.dump`, false, 'Download the dump', when),
     ] : [
       act('folder', 'Browse files', () => browse(v, s, '/')),
@@ -323,19 +332,22 @@ function confirmRestore(v, s) {
   const box = $('confirm')
   const input = el('input', { type: 'text', id: 'confirm-name', autocomplete: 'off', spellcheck: 'false', autofocus: true })
   const go = el('button', { class: 'btn danger', type: 'submit', disabled: true }, 'Replace and restore')
-  input.addEventListener('input', () => { go.disabled = input.value.trim() !== v.database })
+  input.addEventListener('input', () => { go.disabled = input.value.trim() !== typed(v) })
   const form = el('form', { onsubmit: (e) => { e.preventDefault(); if (!go.disabled) { box.close(); restore(v, s) } } },
     el('h2', { id: 'confirm-title' }, `Put ${title(v)} back to ${dateTime.format(new Date(s.time))}?`),
     el('p', {}, `Everything the app saved since then (${ago(s.time)}) is replaced.`),
-    el('p', {}, 'The current state is backed up first, so you can undo this. If anything goes wrong, the database stays as it is. Stop the app before if you can: what it writes meanwhile is lost.'),
-    el('label', { for: 'confirm-name' }, 'Type ', el('code', {}, v.database), ' to confirm'), input,
+    ...(v.database ? [el('p', {}, 'The current state is backed up first, so you can undo this. If anything goes wrong, the database stays as it is. Stop the app before if you can: what it writes meanwhile is lost.')] : [
+      el('p', { class: 'strong' }, 'The app is stopped for a few minutes, then started again.'),
+      el('p', {}, 'Its current files are backed up first, so you can undo this. If the app also has a database, that is a separate backup: restore both to the same day.'),
+    ]),
+    el('label', { for: 'confirm-name' }, 'Type ', el('code', {}, typed(v)), ' to confirm'), input,
     el('div', { class: 'modal-act' }, el('button', { class: 'btn', type: 'button', onclick: () => box.close() }, 'Cancel'), go))
   box.replaceChildren(form)
   box.showModal()
 }
 async function restore(v, s) {
   try {
-    await api(`${base(v)}/${s.id}/restore?${new URLSearchParams({ confirm: v.database })}`, 'POST')
+    await api(`${base(v)}/${s.id}/restore?${new URLSearchParams({ confirm: typed(v) })}`, 'POST')
     toast(`Restoring ${title(v)}…`)
   } catch (e) { toast(e.message, true) }
   $('drawer').scrollTop = 0
