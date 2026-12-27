@@ -70,14 +70,17 @@ const things = (list) => {
   return [list.length - db && plural(list.length - db, 'volume'), db && plural(db, 'database')].filter(Boolean).join(' and ')
 }
 const busy = (v) => v.running || v.restore?.running
+// A finished restore is worth telling for a week.
+const recent = (r) => !r.running && Date.now() - new Date(r.ended) < 7 * 86400e3
 
 function state(v) {
   if (v.restore?.running) return ['run', 'Restoring']
   if (v.running) return ['run', 'Running']
   if (v.result === 'Failed' || v.message) return ['bad', 'Failed']
   if (v.unreadable) return ['bad', 'Unreadable']
+  if (v.restore?.failed && recent(v.restore)) return ['bad', 'Restore failed']
   if (v.paused) return ['off', 'Paused']
-  if (!v.lastSync) return ['warn', 'No backup yet']
+  if (!v.lastSync || (v.loaded && !v.copies)) return ['warn', 'No backup']
   // The next run is long due and did not happen.
   if (v.nextSync && Date.now() - new Date(v.nextSync) > 3 * 3600e3) return ['warn', 'Late']
   return ['good', 'Protected']
@@ -147,18 +150,23 @@ function redraw(node, ...children) {
   if (focused) [...node.querySelectorAll('[data-key]')].find((n) => n.dataset.key === focused)?.focus({ preventScroll: true })
 }
 
+// Leaves the text alone when it is the same: screen readers announce changes.
+function say(id, text) {
+  if ($(id).textContent !== text) $(id).textContent = text
+}
+
 function draw() {
   const problems = volumes.filter(attention)
   const running = volumes.filter(busy)
   const reading = volumes.some((v) => !v.loaded)
   const next = volumes.filter((v) => v.nextSync && new Date(v.nextSync) > Date.now()).map((v) => v.nextSync).sort()[0]
   $('hero').dataset.state = problems.length ? 'bad' : 'good'
-  $('headline').textContent = !volumes.length ? 'Nothing is backed up yet'
+  say('headline', !volumes.length ? 'Nothing is backed up yet'
     : problems.length ? `${things(problems)} ${problems.length === 1 ? 'needs' : 'need'} attention`
-      : `${things(volumes)} are backed up`
-  $('subline').textContent = problems.length ? problems.slice(0, 4).map(title).join(', ') + (problems.length > 4 ? '…' : '')
+      : `${things(volumes)} are backed up`)
+  say('subline', problems.length ? problems.slice(0, 4).map(title).join(', ') + (problems.length > 4 ? '…' : '')
     : running.length ? `${running.map(title).join(', ')} running now`
-      : next ? `Next backup ${ago(next)}, at ${clock.format(new Date(next))}` : 'Encrypted and stored off-site'
+      : next ? `Next backup ${ago(next)}, at ${clock.format(new Date(next))}` : 'Encrypted and stored off-site')
   const stat = (label, value) => el('div', {}, el('dt', {}, label), el('dd', {}, value))
   const sum = (f) => volumes.reduce((n, v) => n + f(v), 0)
   $('stats').replaceChildren(
@@ -273,8 +281,8 @@ function restoreNote(v) {
   const source = from ? `the backup of ${dateTime.format(new Date(from.time))}` : 'a backup'
   if (r.running && !v.database) return el('p', { class: 'alert info' }, el('strong', {}, `Restoring ${source}. `), STEPS[r.step] || '', ' You can close this page.')
   if (r.running) return el('p', { class: 'alert info' }, el('strong', {}, `Restoring ${source}`), ' The current state is saved first, then replaced in one go.')
-  if (Date.now() - new Date(r.ended) > 7 * 86400e3) return null
-  if (r.failed) return el('div', { class: 'alert' }, el('strong', {}, `The restore failed ${ago(r.ended)}. ${v.database ? 'The database was not changed.' : 'The app was started again.'}`), r.message ? el('pre', {}, r.message) : null)
+  if (!recent(r)) return null
+  if (r.failed) return el('div', { class: 'alert' }, el('strong', {}, `The restore failed ${ago(r.ended)}. ${v.database ? 'The database was not changed.' : ''}`), r.message ? el('pre', {}, r.message) : null)
   return el('p', { class: 'alert info' }, el('strong', {}, `Restored from ${source}, ${ago(r.ended)}.`),
     v.database ? ' To undo it, restore the backup marked “Before restore”. Restart the app if it misbehaves, above all if it was updated since that backup.'
       : ' To undo it, restore the backup marked “Before restore”.')
@@ -298,8 +306,8 @@ function snapRow(v, s) {
       act('folder', 'Browse files', () => browse(v, s, '/')),
       downloadLink(v, s, '/', true, 'Download everything (.zip)', when),
     ],
-    act('pin', s.kept ? 'Stop keeping' : 'Keep until deleted', () => keep(v, s), { 'aria-pressed': String(s.kept) }),
-    act('trash', 'Delete', () => confirmDelete(v, s), { class: 'icon-btn delete' }))
+    act('pin', s.kept ? 'Stop keeping' : 'Keep until deleted', () => keep(v, s), { 'aria-pressed': String(s.kept), disabled: s.busy || v.restore?.running }),
+    act('trash', 'Delete', () => confirmDelete(v, s), { class: 'icon-btn delete', disabled: s.busy || v.restore?.running }))
 }
 function downloadLink(v, s, path, dir, title, what) {
   const q = new URLSearchParams({ path, ...(dir && { dir: '1' }) })
@@ -378,12 +386,14 @@ function filesView(v) {
     f.dir ? el('button', { class: 'file', type: 'button', onclick: () => browse(v, snap, f.path) }, icon('folder'), el('span', {}, f.name))
       : el('div', { class: 'file' }, icon('file'), el('span', {}, f.name, el('span', { class: 'sub num' }, `${bytes(f.size)} · ${dateTime.format(new Date(f.time))}`))),
     downloadLink(v, snap, f.path, f.dir, f.dir ? 'Download folder (.zip)' : 'Download file', f.name))))
+  const cut = files?.length >= 5000 // the server's maxFiles
   return [
     el('div', { class: 'd-head' },
-      el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back to the backups', onclick: () => { open = { ...open, view: 'backups', error: null }; drawDrawer() } }, icon('back')),
+      el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back to the backups', onclick: () => { open = { ...open, view: 'backups', error: null }; drawDrawer(); loadBackups(v) } }, icon('back')),
       el('div', {}, el('h2', { id: 'drawer-title' }, dateTime.format(new Date(snap.time))), el('span', { class: 'sub' }, `Files of ${v.name}`)),
       downloadLink(v, snap, path, true, 'Download this folder (.zip)', path), closeButton()),
-    el('div', { class: 'd-body' }, el('section', {}, el('nav', { class: 'crumbs', 'aria-label': 'Folder' }, crumbs), list)),
+    el('div', { class: 'd-body' }, el('section', {}, el('nav', { class: 'crumbs', 'aria-label': 'Folder' }, crumbs), list,
+      cut ? el('p', { class: 'sub' }, 'Only the first 5000 are shown. Download the folder to get everything.') : null)),
   ]
 }
 
