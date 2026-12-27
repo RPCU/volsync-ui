@@ -188,11 +188,13 @@ function draw() {
 let timer
 async function refresh() {
   clearTimeout(timer)
+  let ended = false // its new backup is only being read now
   try {
     const before = new Map((volumes || []).map((v) => [key(v), v]))
     volumes = await api('/api/volumes')
     draw()
     for (const v of volumes) {
+      if (busy(before.get(key(v)) || {}) && !busy(v)) ended = true
       if (before.get(key(v))?.running && !v.running) {
         toast(v.result === 'Failed' ? `The backup of ${title(v)} failed.` : `${title(v)} is backed up.`, v.result === 'Failed')
         if (open?.key === key(v)) loadBackups(v)
@@ -212,7 +214,7 @@ async function refresh() {
       $('list').replaceChildren(el('p', { class: 'empty' }, 'Trying again in a few seconds.'))
     }
   }
-  const soon = !volumes || starting.size || volumes.some((v) => busy(v) || !v.loaded)
+  const soon = !volumes || ended || starting.size || volumes.some((v) => busy(v) || !v.loaded)
   timer = setTimeout(refresh, soon ? 2000 : 30000)
 }
 
