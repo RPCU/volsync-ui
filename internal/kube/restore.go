@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,9 @@ const (
 
 	restoreTrigger = "restore"
 	restorePoll    = 2 * time.Second
+	// Without a restore in progress. A new one wakes the loop at once; this is
+	// only for one left by another pod.
+	idlePoll = 30 * time.Second
 	// The policy sees a new ReplicationDestination with a small delay, and a
 	// controller takes a moment to replace a pod.
 	quietChecks = 4
@@ -52,7 +56,10 @@ const (
 	// VolSync tries again by itself after a failure.
 	retryFor       = 10 * time.Minute
 	restoreTimeout = 4 * time.Hour
+	startAgain     = 10 * time.Minute
 )
+
+const mixedFiles = "Files may be missing or mixed: restore again, or go back to the backup marked “Before restore”."
 
 type destination struct {
 	Metadata struct {
@@ -123,6 +130,16 @@ func (c *Client) restoreVolume(ctx context.Context, v backup.Volume, taken time.
 	if err := c.do(ctx, http.MethodGet, sourcePath(v.Namespace, v.Name), nil, &src); err != nil {
 		return err
 	}
+	// Deleting one in progress would lose track of a stopped app.
+	list, err := c.restores(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range list {
+		if d.Metadata.Namespace == v.Namespace && d.Metadata.Name == v.Name && d.step() != stepDone {
+			return backup.ErrBusy
+		}
+	}
 	// The record of the previous restore.
 	if err := c.do(ctx, http.MethodDelete, destinationPath(v.Namespace, v.Name), nil, nil); err != nil && !errors.Is(err, backup.ErrNotFound) {
 		return err
@@ -139,7 +156,7 @@ func (c *Client) restoreVolume(ctx context.Context, v backup.Volume, taken time.
 			restic[k] = value
 		}
 	}
-	return c.do(ctx, http.MethodPost, destinationPath(v.Namespace, ""), map[string]any{
+	err = c.do(ctx, http.MethodPost, destinationPath(v.Namespace, ""), map[string]any{
 		"apiVersion": "volsync.backube/v1alpha1",
 		"kind":       "ReplicationDestination",
 		"metadata": map[string]any{
@@ -155,6 +172,14 @@ func (c *Client) restoreVolume(ctx context.Context, v backup.Volume, taken time.
 			"restic":  restic,
 		},
 	}, nil)
+	if err != nil {
+		return err
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -162,15 +187,20 @@ func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 // RunRestores moves the restores in progress forward, until ctx ends.
 func (c *Client) RunRestores(ctx context.Context, log *slog.Logger, store backup.Store) {
 	quiet := map[string]int{}
+	wait := c.restorePoll
 	for {
 		list, err := c.restores(ctx)
 		if err != nil && ctx.Err() == nil {
 			log.Warn("look for restores", "error", err)
 		}
+		if err == nil {
+			wait = idlePoll
+		}
 		for _, d := range list {
 			if d.step() == stepDone || d.Spec.Restic == nil {
 				continue
 			}
+			wait = c.restorePoll
 			before := d.step()
 			after, err := c.advance(ctx, store, d, quiet)
 			if err != nil && ctx.Err() == nil {
@@ -182,19 +212,41 @@ func (c *Client) RunRestores(ctx context.Context, log *slog.Logger, store backup
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(c.restorePoll):
+		case <-c.wake:
+		case <-time.After(wait):
 		}
 	}
 }
 
 // advance does what the current step still needs and returns the step it is
-// in afterwards. An error is tried again at the next round.
+// in afterwards. An error is tried again at the next round, until the step's
+// time is up: a restore that never ends would keep the app stopped.
 func (c *Client) advance(ctx context.Context, store backup.Store, d destination, quiet map[string]int) (string, error) {
-	step := d.step()
 	since := time.Duration(0)
 	if t := d.time(sinceAnnotation); t != nil {
 		since = time.Since(*t)
 	}
+	step, err := c.work(ctx, store, d, quiet, since)
+	if err == nil || ctx.Err() != nil {
+		return step, err
+	}
+	var gaveUp error
+	switch before := d.step(); {
+	case before == stepStop && since > stopTimeout, before == stepSave && since > saveTimeout:
+		step, gaveUp = c.finish(ctx, d, "It could not go on: "+err.Error()+"\nNothing was changed.")
+	case before == stepRestore && since > restoreTimeout:
+		step, gaveUp = c.finish(ctx, d, mixedFiles+"\n"+err.Error())
+	case before == stepStart && since > startAgain:
+		delete(quiet, d.key())
+		step, gaveUp = c.done(ctx, d, false)
+	default:
+		return step, err
+	}
+	return step, errors.Join(err, gaveUp)
+}
+
+func (c *Client) work(ctx context.Context, store backup.Store, d destination, quiet map[string]int, since time.Duration) (string, error) {
+	step := d.step()
 	left, err := c.removePods(ctx, d, step == stepStart)
 	if err != nil {
 		return step, err
@@ -240,6 +292,19 @@ func (c *Client) advance(ctx context.Context, store backup.Store, d destination,
 		ended := s.Status.LastSyncTime != nil && before != nil && s.Status.LastSyncTime.After(*before)
 		switch {
 		case ended && s.Status.LatestMoverStatus.Result == "Successful":
+			// Never write under an app that came back meanwhile.
+			if !stopped {
+				if since > saveTimeout {
+					return c.finish(ctx, d, "The app could not be kept stopped. Nothing was changed.")
+				}
+				return step, nil
+			}
+			// VolSync would silently take the one before.
+			if ok, err := c.exists(ctx, store, d); err != nil {
+				return step, err
+			} else if !ok {
+				return c.finish(ctx, d, "The chosen backup no longer exists. Nothing was changed.")
+			}
 			// Not found: VolSync skips an empty volume, there is nothing to save.
 			if err := store.MarkSafety(ctx, d.Metadata.Name, *before); err != nil && !errors.Is(err, backup.ErrNotFound) {
 				if since > saveTimeout {
@@ -258,19 +323,42 @@ func (c *Client) advance(ctx context.Context, store backup.Store, d destination,
 		case d.Status.LastManualSync == restoreTrigger:
 			return c.finish(ctx, d, "")
 		case since > restoreTimeout, m.Result == "Failed" && since > retryFor:
-			return c.finish(ctx, d, "Files may be missing or mixed: restore again, or go back to the backup marked “Before restore”.\n"+tail(m.Logs, 1000))
+			return c.finish(ctx, d, mixedFiles+"\n"+tail(m.Logs, 1000))
 		}
 
 	case stepStart:
-		if stopped {
+		if stopped || since > startAgain {
 			delete(quiet, d.key())
-			return c.next(ctx, d, stepDone, nil, nil)
+			return c.done(ctx, d, stopped)
 		}
 
 	default:
 		return step, fmt.Errorf("unknown step %q", step)
 	}
 	return step, nil
+}
+
+// exists tells whether the chosen backup is still in the repository. Its date
+// is what VolSync will look for.
+func (c *Client) exists(ctx context.Context, store backup.Store, d destination) (bool, error) {
+	taken := d.time(takenAnnotation)
+	if taken == nil {
+		return false, nil
+	}
+	list, err := store.Snapshots(ctx, d.Metadata.Name)
+	return slices.ContainsFunc(list, func(s backup.Snapshot) bool { return s.Time.Equal(*taken) }), err
+}
+
+// done closes the record. started is false when a pod is still held.
+func (c *Client) done(ctx context.Context, d destination, started bool) (string, error) {
+	message := d.Metadata.Annotations[errorAnnotation]
+	switch {
+	case !started:
+		message = strings.TrimSpace(message + "\nThe app may still be stopped: delete its pod that is “SchedulingGated”.")
+	case message != "":
+		message += "\nThe app was started again."
+	}
+	return c.next(ctx, d, stepDone, map[string]any{errorAnnotation: message}, nil)
 }
 
 func tail(s string, n int) string { return strings.TrimSpace(s[max(0, len(s)-n):]) }

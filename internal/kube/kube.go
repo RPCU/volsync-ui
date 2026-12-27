@@ -41,6 +41,7 @@ type Client struct {
 	poll  time.Duration
 
 	restorePoll time.Duration
+	wake        chan struct{} // a restore was created
 }
 
 // InCluster builds a client from the pod's ServiceAccount.
@@ -71,6 +72,7 @@ func InCluster() (*Client, error) {
 		poll: time.Second,
 
 		restorePoll: restorePoll,
+		wake:        make(chan struct{}, 1),
 	}, nil
 }
 

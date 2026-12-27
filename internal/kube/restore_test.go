@@ -3,10 +3,12 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,10 @@ type cluster struct {
 	mu sync.Mutex
 
 	noPolicy   bool   // the hold is missing
+	noDelete   bool   // pods can't be deleted
+	noSource   bool   // the ReplicationSource is removed during the safety backup
+	comesBack  bool   // the app starts again during the safety backup
+	stopping   int    // how many looks its pod takes to go away
 	saveResult string // of the safety backup
 	copyResult string // of the restore
 
@@ -35,6 +41,11 @@ type cluster struct {
 func (c *cluster) held() bool {
 	labels, _ := c.dest["metadata"].(map[string]any)["labels"].(map[string]any)
 	return !c.noPolicy && labels[restoreLabel] == holding
+}
+
+func (c *cluster) step() string {
+	s, _ := c.dest["metadata"].(map[string]any)["annotations"].(map[string]any)[stepAnnotation].(string)
+	return s
 }
 
 func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +74,13 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(p, "/app") {
 			c.log = append(c.log, "deleted "+p)
 		}
+		if c.noDelete {
+			http.Error(w, "denied", http.StatusForbidden)
+			return
+		}
+		if c.stopping--; c.stopping > 0 {
+			return
+		}
 		c.claim = "pvc"
 		if c.held() {
 			c.claim = heldPrefix + "pvc"
@@ -71,6 +89,8 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.started++
 		}
 		reply(map[string]any{})
+	case strings.HasSuffix(p, "/replicationsources/vol") && c.noSource && c.dest != nil && c.step() == stepSave:
+		http.NotFound(w, r)
 	case strings.HasSuffix(p, "/replicationsources/vol"):
 		if r.Method == http.MethodPatch {
 			c.manual = body["spec"].(map[string]any)["trigger"].(map[string]any)["manual"]
@@ -103,6 +123,9 @@ func (c *cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(map[string]any{"items": items})
 	case strings.HasSuffix(p, "/replicationdestinations/vol") && r.Method == http.MethodPatch:
 		merge(c.dest, body)
+		if c.comesBack && c.step() == stepSave {
+			c.comesBack, c.claim, c.stopping = false, "pvc", 3
+		}
 		if spec, _ := body["spec"].(map[string]any); spec["paused"] == false {
 			c.log = append(c.log, "restored with "+c.claim)
 			status := map[string]any{"latestMoverStatus": map[string]any{"result": c.copyResult, "logs": "disk full"}}
@@ -133,6 +156,17 @@ type safety struct {
 	backup.Store
 	marked int
 	err    error
+	gone   bool // the chosen backup was deleted
+}
+
+var taken = time.Date(2026, 12, 24, 5, 0, 0, 500, time.UTC)
+
+func (s *safety) Snapshots(context.Context, string) ([]backup.Snapshot, error) {
+	list := []backup.Snapshot{{Time: taken.Add(24 * time.Hour)}, {Time: taken}, {Time: taken.Add(-24 * time.Hour)}}
+	if s.gone {
+		list = slices.Delete(list, 1, 2)
+	}
+	return list, nil
 }
 
 func (s *safety) MarkSafety(context.Context, string, time.Time) error { s.marked++; return s.err }
@@ -142,7 +176,6 @@ func restoreClient(t *testing.T, c *cluster) *Client {
 	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
 	k := &Client{base: srv.URL, token: func() (string, error) { return "t", nil }, http: srv.Client(), poll: time.Millisecond, restorePoll: time.Millisecond}
-	taken := time.Date(2026, 12, 24, 5, 0, 0, 500, time.UTC)
 	if err := k.Restore(t.Context(), backup.Volume{Namespace: "ns", Name: "vol"}, backup.Snapshot{Time: taken}); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +262,70 @@ func TestRestoreFailures(t *testing.T) {
 				t.Errorf("the app was not started again: %s", c.claim)
 			}
 		})
+	}
+}
+
+// Whatever goes wrong before the files are touched, they aren't, and the
+// restore ends: until then the app is stopped and no other can start.
+func TestRestoreGivesUp(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cluster *cluster
+		store   *safety
+		step    string // that takes too long
+		want    string
+	}{
+		"pods can't be deleted":  {&cluster{noDelete: true}, &safety{}, stepStop, "403"},
+		"no longer in Git":       {&cluster{noSource: true}, &safety{}, stepSave, "not found"},
+		"the chosen one is gone": {&cluster{}, &safety{gone: true}, "", "no longer exists"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := tc.cluster
+			c.saveResult, c.copyResult = "Successful", "Successful"
+			k, quiet := restoreClient(t, c), map[string]int{}
+			for range 100 {
+				list, err := k.restores(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				d := list[0]
+				if d.step() == stepDone {
+					break
+				}
+				if d.step() == tc.step {
+					d.Metadata.Annotations[sinceAnnotation] = stamp(time.Now().Add(-saveTimeout - time.Second))
+				}
+				k.advance(t.Context(), tc.store, d, quiet)
+			}
+			list, _ := k.restores(t.Context())
+			r := list[0].restore()
+			if r.Running || !strings.Contains(r.Message, tc.want) || !strings.Contains(r.Message, "Nothing was changed") {
+				t.Errorf("%+v", r)
+			}
+			if c.claim != "pvc" || strings.Contains(strings.Join(c.log, " "), "restored with") {
+				t.Errorf("claim %s, %v", c.claim, c.log)
+			}
+		})
+	}
+}
+
+func TestRestoreWaitsForTheAppToStop(t *testing.T) {
+	c := &cluster{saveResult: "Successful", copyResult: "Successful", comesBack: true}
+	if r := run(t, restoreClient(t, c), c, &safety{}, 0); r.Failed {
+		t.Errorf("%+v", r)
+	}
+	if got := strings.Join(c.log, ", "); !strings.HasSuffix(got, "held, restored with being-restored-pvc") {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestOneRestoreAtATime(t *testing.T) {
+	c := &cluster{saveResult: "Successful", copyResult: "Successful"}
+	k := restoreClient(t, c)
+	again := func() error {
+		return k.Restore(t.Context(), backup.Volume{Namespace: "ns", Name: "vol"}, backup.Snapshot{Time: taken})
+	}
+	if err := again(); !errors.Is(err, backup.ErrBusy) {
+		t.Errorf("replaced one in progress: %v", err)
 	}
 }
 
