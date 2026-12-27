@@ -33,6 +33,8 @@ type cronJob struct {
 		Name      string `json:"name"`
 		Namespace string `json:"namespace"`
 		UID       string `json:"uid"`
+
+		CreationTimestamp time.Time `json:"creationTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
 		Schedule    string `json:"schedule"`
@@ -42,6 +44,7 @@ type cronJob struct {
 		} `json:"jobTemplate"`
 	} `json:"spec"`
 	Status struct {
+		LastScheduleTime   *time.Time `json:"lastScheduleTime"`
 		LastSuccessfulTime *time.Time `json:"lastSuccessfulTime"`
 	} `json:"status"`
 }
@@ -123,7 +126,7 @@ func (c *Client) databases(ctx context.Context) ([]backup.Volume, error) {
 	}
 	out := []backup.Volume{}
 	for _, cron := range crons.Items {
-		v, ok := cron.database(time.Now())
+		v, ok := cron.database()
 		if !ok {
 			continue
 		}
@@ -161,7 +164,7 @@ var (
 )
 
 // database reads what the CronJob backs up from its environment variables.
-func (c cronJob) database(now time.Time) (backup.Volume, bool) {
+func (c cronJob) database() (backup.Volume, bool) {
 	raw, err := json.Marshal(c.Spec.JobTemplate.Spec)
 	if err != nil {
 		return backup.Volume{}, false
@@ -207,9 +210,17 @@ func (c cronJob) database(now time.Time) (backup.Volume, bool) {
 	if m := daily.FindStringSubmatch(c.Spec.Schedule); m != nil && !c.Spec.Suspend {
 		minute, _ := strconv.Atoi(m[1])
 		hour, _ := strconv.Atoi(m[2])
-		now = now.UTC()
-		next := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, time.UTC)
-		if !next.After(now) {
+		// Like VolSync's: the first run due since the last one, so it stays in
+		// the past when Kubernetes didn't start it.
+		last := c.Metadata.CreationTimestamp
+		for _, t := range []*time.Time{c.Status.LastScheduleTime, c.Status.LastSuccessfulTime} {
+			if t != nil && t.After(last) {
+				last = *t
+			}
+		}
+		last = last.UTC()
+		next := time.Date(last.Year(), last.Month(), last.Day(), hour, minute, 0, 0, time.UTC)
+		if !next.After(last) {
 			next = next.AddDate(0, 0, 1)
 		}
 		v.NextSync = &next

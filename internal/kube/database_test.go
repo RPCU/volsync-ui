@@ -85,14 +85,30 @@ func TestDatabases(t *testing.T) {
 }
 
 func TestNextRun(t *testing.T) {
-	var c cronJob
-	if err := json.Unmarshal([]byte(cron), &c); err != nil {
-		t.Fatal(err)
+	at := func(s string) *time.Time {
+		d, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &d
 	}
-	for now, want := range map[string]string{"2026-12-24T01:00:00Z": "2026-12-24T02:20:00Z", "2026-12-31T02:20:00Z": "2027-01-01T02:20:00Z"} {
-		at, _ := time.Parse(time.RFC3339, now)
-		if v, ok := c.database(at); !ok || v.NextSync.Format(time.RFC3339) != want {
-			t.Errorf("at %s: %v", now, v.NextSync)
+	for name, tc := range map[string]struct {
+		scheduled, successful *time.Time
+		want                  string
+	}{
+		"new":                    {nil, nil, "2026-12-21T02:20:00Z"},
+		"on time":                {at("2026-12-24T02:20:00Z"), at("2026-12-24T02:21:00Z"), "2026-12-25T02:20:00Z"},
+		"failed, tried on time":  {at("2026-12-31T02:20:00Z"), at("2026-12-29T02:21:00Z"), "2027-01-01T02:20:00Z"},
+		"backed up by hand once": {nil, at("2026-12-24T01:00:00Z"), "2026-12-24T02:20:00Z"},
+	} {
+		var c cronJob
+		if err := json.Unmarshal([]byte(cron), &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Metadata.CreationTimestamp = *at("2026-12-20T12:00:00Z")
+		c.Status.LastScheduleTime, c.Status.LastSuccessfulTime = tc.scheduled, tc.successful
+		if v, ok := c.database(); !ok || v.NextSync.Format(time.RFC3339) != tc.want {
+			t.Errorf("%s: %v, want %s", name, v.NextSync, tc.want)
 		}
 	}
 }
