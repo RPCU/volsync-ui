@@ -239,13 +239,13 @@ func TestRestoreVolume(t *testing.T) {
 	if res, _ := call(t, srv, "POST", path); res.StatusCode != 409 {
 		t.Errorf("a second restore: %d", res.StatusCode)
 	}
-	const other = "/api/volumes/ntfy/ntfy-data/backups"
+	const other = "/api/volumes/media/seerr-config/backups"
 	_, body := call(t, srv, "GET", other)
 	var list []backup.Snapshot
 	if err := json.Unmarshal([]byte(body), &list); err != nil {
 		t.Fatal(err)
 	}
-	if res, _ := call(t, srv, "POST", other+"/"+list[0].ID+"/restore?confirm=ntfy-data"); res.StatusCode != 409 {
+	if res, _ := call(t, srv, "POST", other+"/"+list[0].ID+"/restore?confirm=seerr-config"); res.StatusCode != 409 {
 		t.Errorf("a restore of another volume meanwhile: %d", res.StatusCode)
 	}
 }

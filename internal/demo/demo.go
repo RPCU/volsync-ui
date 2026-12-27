@@ -40,7 +40,7 @@ func New() *Demo {
 		{"media", "komga-config", 12_269_000},
 		{"media", "radarr-config", 164_000_000},
 		{"media", "sonarr-config", 231_000_000},
-		{"ntfy", "ntfy-data", 4_100_000},
+		{"media", "seerr-config", 4_100_000},
 		{"airtrail", "postgres-airtrail", 12_400_000},
 		{"dawarich", "postgres-dawarich", 141_000_000},
 	} {
