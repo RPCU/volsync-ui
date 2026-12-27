@@ -212,7 +212,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if s.auth != nil {
-		s.auth.Logout(w)
+		s.auth.Logout(w, r)
 	}
 	http.Redirect(w, r, "/auth/signed-out", http.StatusSeeOther)
 }

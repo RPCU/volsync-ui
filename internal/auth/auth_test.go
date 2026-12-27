@@ -162,3 +162,31 @@ func TestCookiesAreNotInterchangeable(t *testing.T) {
 		t.Error("the login cookie works as a session")
 	}
 }
+
+func TestSignOutEndsEveryCopy(t *testing.T) {
+	a := idp(t, map[string]any{"groups": []string{"rpcu-admin"}})
+	stolen, err := signIn(t, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := signIn(t, a, nil)
+	r := httptest.NewRequest("POST", "/auth/logout", nil)
+	for _, c := range stolen.Result().Cookies() {
+		r.AddCookie(c)
+	}
+	a.Logout(httptest.NewRecorder(), r)
+	if _, ok := session(a, stolen); ok {
+		t.Error("a copy of the cookie still works")
+	}
+	if _, ok := session(a, other); !ok {
+		t.Error("another browser was signed out too")
+	}
+	// The list of ended sessions is lost in a restart: so are the sessions.
+	a.started, a.ended = time.Now(), map[string]time.Time{}
+	if _, ok := session(a, stolen); ok {
+		t.Error("a restart brought the session back")
+	}
+	if _, ok := session(a, other); ok {
+		t.Error("a session from before the restart works")
+	}
+}

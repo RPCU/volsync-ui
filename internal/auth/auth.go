@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -41,8 +42,11 @@ var ErrForbidden = errors.New("not in the admin group")
 
 // User is who is signed in.
 type User struct {
-	Subject string    `json:"sub"`
-	Name    string    `json:"name"`
+	Subject string `json:"sub"`
+	Name    string `json:"name"`
+	// ID and Started let a sign-out end this session, wherever its cookie went.
+	ID      string    `json:"id"`
+	Started time.Time `json:"iat"`
 	Expires time.Time `json:"exp"`
 }
 
@@ -69,6 +73,11 @@ type Auth struct {
 
 	mu       sync.Mutex
 	provider *provider
+
+	// started and ended are only in memory: a restart ends every session, so it
+	// can't bring back one that was signed out.
+	started time.Time
+	ended   map[string]time.Time // by session, until it would have expired
 }
 
 // New derives the cookie key from the client secret: rotating the secret signs
@@ -86,7 +95,10 @@ func New(cfg config.Config, log *slog.Logger) (*Auth, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Auth{cfg: cfg, log: log, aead: aead, http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &Auth{
+		cfg: cfg, log: log, aead: aead, http: &http.Client{Timeout: 10 * time.Second},
+		started: time.Now(), ended: map[string]time.Time{},
+	}, nil
 }
 
 func (a *Auth) seal(w http.ResponseWriter, name string, v any, ttl time.Duration) error {
@@ -123,14 +135,29 @@ func clearCookie(w http.ResponseWriter, name string) {
 // User returns the signed-in user, if any.
 func (a *Auth) User(r *http.Request) (User, bool) {
 	var u User
-	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) {
+	if !a.open(r, sessionCookie, &u) || time.Now().After(u.Expires) || u.ID == "" || u.Started.Before(a.started) {
+		return User{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ended := a.ended[u.ID]; ended {
 		return User{}, false
 	}
 	return u, true
 }
 
-// Logout ends the session.
-func (a *Auth) Logout(w http.ResponseWriter) { clearCookie(w, sessionCookie) }
+// Logout ends the session, for every copy of its cookie.
+func (a *Auth) Logout(w http.ResponseWriter, r *http.Request) {
+	clearCookie(w, sessionCookie)
+	u, ok := a.User(r)
+	if !ok {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	maps.DeleteFunc(a.ended, func(_ string, until time.Time) bool { return time.Now().After(until) })
+	a.ended[u.ID] = u.Expires
+}
 
 func (a *Auth) discover(ctx context.Context) (*provider, error) {
 	a.mu.Lock()
@@ -264,7 +291,7 @@ func (a *Auth) Callback(w http.ResponseWriter, r *http.Request) (User, error) {
 			return User{}, err
 		}
 	}
-	u := User{Subject: c.Subject, Name: cmpOr(c.Name, c.Username, "Admin"), Expires: time.Now().Add(sessionTTL)}
+	u := User{Subject: c.Subject, Name: cmpOr(c.Name, c.Username, "Admin"), ID: rand.Text(), Started: time.Now(), Expires: time.Now().Add(sessionTTL)}
 	if !slices.Contains(c.Groups, a.cfg.AdminGroup) {
 		return u, ErrForbidden
 	}
