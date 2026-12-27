@@ -382,3 +382,52 @@ func TestListDuringAChange(t *testing.T) {
 		t.Errorf("got %+v", list)
 	}
 }
+
+// counting counts the reads of the storage.
+type counting struct {
+	backup.Store
+	reads atomic.Int64
+}
+
+func (c *counting) Snapshots(ctx context.Context, repo string) ([]backup.Snapshot, error) {
+	c.reads.Add(1)
+	return c.Store.Snapshots(ctx, repo)
+}
+
+func TestWarm(t *testing.T) {
+	d := demo.New()
+	store := &counting{Store: d}
+	s, err := New(config.Config{Demo: true}, slog.New(slog.DiscardHandler), d, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.Warm(t.Context())
+	list, _ := d.Volumes(t.Context())
+	known := func() bool {
+		s.cache.mu.Lock()
+		defer s.cache.mu.Unlock()
+		n := 0
+		for _, e := range s.cache.repos {
+			if !e.at.IsZero() {
+				n++
+			}
+		}
+		return n == len(list)
+	}
+	for i := 0; !known(); i++ {
+		if i > 200 {
+			t.Fatal("not read before the first visit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	read := store.reads.Load()
+	past, later := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	s.cache.warm(list[0].Name, &past)
+	if s.cache.repos[list[0].Name].loading != nil || store.reads.Load() != read {
+		t.Error("read again though nothing changed")
+	}
+	s.cache.warm(list[0].Name, &later)
+	if _, err := s.cache.get(t.Context(), list[0].Name, nil); err != nil || store.reads.Load() != read+1 {
+		t.Errorf("a new backup isn't read: %d, %v", store.reads.Load()-read, err)
+	}
+}

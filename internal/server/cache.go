@@ -14,6 +14,7 @@ const (
 	cacheTTL    = 15 * time.Minute
 	retryAfter  = time.Minute
 	readTimeout = 2 * time.Minute
+	warmEvery   = 5 * time.Minute
 )
 
 // cache remembers each volume's backups: listing them takes restic a second or
@@ -56,6 +57,18 @@ func (c *cache) peek(repo string, lastSync *time.Time) (list []backup.Snapshot, 
 		c.load(repo, e)
 	}
 	return e.list, !e.at.IsZero(), e.err
+}
+
+// warm loads what was never read, or changed since. Unlike peek it leaves an old
+// list alone: nobody may be looking, and each load costs the storage a read.
+func (c *cache) warm(repo string, lastSync *time.Time) {
+	c.mu.Lock()
+	e := c.repos[repo]
+	fresh := e != nil && !e.stale && e.err == nil && !e.at.IsZero() && (lastSync == nil || !lastSync.After(e.at))
+	c.mu.Unlock()
+	if !fresh {
+		c.peek(repo, lastSync)
+	}
 }
 
 // get waits for an up-to-date list.

@@ -83,6 +83,7 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	go srv.Warm(ctx)
 	h := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.Handler(),

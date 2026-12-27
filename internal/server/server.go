@@ -94,6 +94,27 @@ func New(cfg config.Config, log *slog.Logger, cluster backup.Cluster, store back
 	return s, err
 }
 
+// Warm keeps the volumes' backups known until ctx ends, so that nobody waits for
+// the storage when opening the page, even after a restart.
+func (s *Server) Warm(ctx context.Context) {
+	for {
+		wait := warmEvery
+		list, err := s.cluster.Volumes(ctx)
+		if err != nil && ctx.Err() == nil {
+			wait = 15 * time.Second
+			s.log.Warn("list the volumes in advance", "error", err)
+		}
+		for _, v := range list {
+			s.cache.warm(v.Name, v.Changed())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
 // Handler returns the routes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()

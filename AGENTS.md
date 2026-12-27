@@ -32,6 +32,8 @@ restic is missing.
 - Whatever starts a backup or a restore goes through `Server.begin`: the cluster
   shows it as running only seconds later. A restore step that can fail forever
   needs a time limit in `advance`.
+- `Server.Warm` reads every volume's backups at the start and after each backup,
+  so the page never waits. The page shows the known list while a newer one loads.
 - A request only reaches a repository through a ReplicationSource that exists
   (`Server.volume`) and a snapshot ID found in it. The bucket also holds
   database and Vault backups: keep them out of reach.
