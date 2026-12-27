@@ -29,6 +29,9 @@ restic is missing.
   owner would put it back. The steps are annotations on the
   ReplicationDestination, so a restart resumes; every end, failed or not, must
   go through `finish`, which starts the app again.
+- Whatever starts a backup or a restore goes through `Server.begin`: the cluster
+  shows it as running only seconds later. A restore step that can fail forever
+  needs a time limit in `advance`.
 - A request only reaches a repository through a ReplicationSource that exists
   (`Server.volume`) and a snapshot ID found in it. The bucket also holds
   database and Vault backups: keep them out of reach.
