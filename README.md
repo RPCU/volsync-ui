@@ -32,7 +32,7 @@ devenv shell -- go run .    # http://127.0.0.1:8080, made-up data, no login
 | --- | --- |
 | `VOLSYNC_UI_PUBLIC_URL` | Address users open. Register `<it>/auth/callback` at the provider. |
 | `VOLSYNC_UI_OIDC_ISSUER`, `_OIDC_CLIENT_ID`, `_OIDC_CLIENT_SECRET` | The provider. Rotating the secret signs everyone out. |
-| `VOLSYNC_UI_ADMIN_GROUP` | The group allowed in, from the `groups` claim. Checked at sign-in; a session lasts 8 hours. |
+| `VOLSYNC_UI_ADMIN_GROUP` | The group allowed in, from the `groups` claim. Checked at sign-in; a session lasts 8 hours, or until a sign-out or a restart. |
 | `VOLSYNC_UI_REPOSITORY_BASE` | A volume's repository is `<this>/<ReplicationSource name>`. |
 | `VOLSYNC_UI_RESTIC_PASSWORD` | Password of the repositories. |
 | `VOLSYNC_UI_S3_ACCESS_KEY_ID`, `_S3_SECRET_ACCESS_KEY` | Storage credentials. |
