@@ -30,6 +30,7 @@ type entry struct {
 	err     error
 	at      time.Time
 	loading chan struct{} // closed when the current load ends, nil when idle
+	loaded  chan struct{} // the load that list, err and at come from
 	stale   bool
 }
 
@@ -61,18 +62,23 @@ func (c *cache) peek(repo string, lastSync *time.Time) (list []backup.Snapshot, 
 func (c *cache) get(ctx context.Context, repo string, lastSync *time.Time) ([]backup.Snapshot, error) {
 	c.peek(repo, lastSync)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	e := c.repos[repo]
-	wait := e.loading
-	c.mu.Unlock()
-	if wait != nil {
+	for wait := e.loading; wait != nil; {
+		c.mu.Unlock()
 		select {
 		case <-wait:
 		case <-ctx.Done():
+		}
+		c.mu.Lock()
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if e.loaded == wait {
+			break
+		}
+		wait = e.loading // a newer load took over
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return e.list, e.err
 }
 
@@ -108,7 +114,7 @@ func (c *cache) load(repo string, e *entry) {
 		if e.loading != done {
 			return // a newer load took over
 		}
-		e.loading = nil
+		e.loading, e.loaded = nil, done
 		e.at, e.err = started, err
 		if err == nil {
 			e.list = list

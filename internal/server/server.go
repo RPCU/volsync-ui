@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RPCU/volsync-ui/internal/auth"
@@ -47,6 +48,12 @@ type Server struct {
 	auth    *auth.Auth // nil in demo mode
 	assets  map[string]asset
 	notice  *template.Template
+
+	// The cluster shows a backup or a restore as running only some seconds
+	// after it was asked for. starting holds the volumes in between, by key;
+	// true is for a restore.
+	mu       sync.Mutex
+	starting map[string]bool
 }
 
 type asset struct {
@@ -61,7 +68,16 @@ func New(cfg config.Config, log *slog.Logger, cluster backup.Cluster, store back
 	if a == nil && !cfg.Demo {
 		return nil, errors.New("sign-in is required outside demo mode")
 	}
-	s := &Server{cfg: cfg, log: log, cluster: cluster, store: store, cache: newCache(store, log), auth: a, assets: map[string]asset{}}
+	s := &Server{
+		cfg:      cfg,
+		log:      log,
+		cluster:  cluster,
+		store:    store,
+		cache:    newCache(store, log),
+		auth:     a,
+		assets:   map[string]asset{},
+		starting: map[string]bool{},
+	}
 	err := fs.WalkDir(web.FS, "static", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -319,12 +335,51 @@ func (s *Server) snapshot(r *http.Request) (backup.Volume, backup.Snapshot, erro
 	return v, list[i], nil
 }
 
-func (s *Server) create(w http.ResponseWriter, r *http.Request) {
+func key(v backup.Volume) string { return v.Namespace + "/" + v.Name }
+
+// restoring is also true for one that is just starting.
+func (s *Server) restoring(v backup.Volume) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starting[key(v)] || (v.Restore != nil && v.Restore.Running)
+}
+
+// begin reserves the volume in the address for a backup or a restore, or
+// answers why not. check gets the volumes as they are now, those that are just
+// starting included, and says what is against it. Two requests can't both pass.
+func (s *Server) begin(
+	w http.ResponseWriter, r *http.Request, what string, restore bool, check func(v backup.Volume, all []backup.Volume) string,
+) (v backup.Volume, end func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	v, all, err := s.volume(r)
 	if err != nil {
-		s.refuse(w, r, "start the backup", err)
-		return
+		s.refuse(w, r, what, err)
+		return v, nil, false
 	}
+	for i := range all {
+		if restoring, ok := s.starting[key(all[i])]; restoring {
+			all[i].Restore = &backup.Restore{Running: true}
+		} else if ok {
+			all[i].Running = true
+		}
+		if key(all[i]) == key(v) {
+			v = all[i]
+		}
+	}
+	if refusal := check(v, all); refusal != "" {
+		fail(w, http.StatusConflict, refusal)
+		return v, nil, false
+	}
+	s.starting[key(v)] = restore
+	return v, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.starting, key(v))
+	}, true
+}
+
+func canBackUp(v backup.Volume, all []backup.Volume) string {
 	running := 0
 	for _, o := range all {
 		if o.Running && o.Database == "" {
@@ -333,18 +388,23 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case v.Running:
-		s.refuse(w, r, "start the backup", backup.ErrBusy)
-		return
+		return "A backup of this volume is already running."
 	case v.Paused:
-		fail(w, http.StatusConflict, "This volume's backups are paused in Git.")
-		return
+		return "This volume's backups are paused in Git."
 	case v.Restore != nil && v.Restore.Running:
-		fail(w, http.StatusConflict, "It is being restored. Wait for the end.")
-		return
+		return "It is being restored. Wait for the end."
 	case v.Database == "" && running >= maxRunning:
-		fail(w, http.StatusConflict, "Three backups are already running. Try again when one ends.")
+		return "Three backups are already running. Try again when one ends."
+	}
+	return ""
+}
+
+func (s *Server) create(w http.ResponseWriter, r *http.Request) {
+	v, end, ok := s.begin(w, r, "start the backup", false, canBackUp)
+	if !ok {
 		return
 	}
+	defer end()
 	s.audit(r, "create", v)
 	if err := s.cluster.Trigger(r.Context(), v); err != nil {
 		s.refuse(w, r, "start the backup", err)
@@ -365,29 +425,28 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = v.Name
 	}
-	switch {
-	case r.URL.Query().Get("confirm") != name:
+	if r.URL.Query().Get("confirm") != name {
 		fail(w, http.StatusBadRequest, "Type the name to confirm.")
 		return
-	case v.Running || (v.Restore != nil && v.Restore.Running):
-		fail(w, http.StatusConflict, "A backup or a restore is already running here. Try again when it ends.")
+	}
+	if v.Database == "" && !s.canTellApart(w, r, v, sn) {
 		return
 	}
+	v, end, ok := s.begin(w, r, "start the restore", true, canRestore)
+	if !ok {
+		return
+	}
+	defer end()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), writeTimeout)
 	defer cancel()
-	if v.Database == "" {
-		if !s.volumeCanRestore(w, r, v, sn) {
+	// The state is backed up first, and the cleanup that may follow must not
+	// remove the backup about to be restored.
+	if v.Database == "" && !sn.Kept {
+		err := s.store.SetKept(ctx, v.Name, sn.ID, true)
+		s.cache.invalidate(v.Name)
+		if err != nil {
+			s.refuse(w, r, "keep the backup", err)
 			return
-		}
-		// The state is backed up first, and the cleanup that may follow must
-		// not remove the backup about to be restored.
-		if !sn.Kept {
-			err := s.store.SetKept(ctx, v.Name, sn.ID, true)
-			s.cache.invalidate(v.Name)
-			if err != nil {
-				s.refuse(w, r, "keep the backup", err)
-				return
-			}
 		}
 	}
 	s.audit(r, "restore", v, "backup", sn.ID, "taken", sn.Time)
@@ -398,28 +457,31 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusAccepted, map[string]bool{"started": true})
 }
 
-func (s *Server) volumeCanRestore(w http.ResponseWriter, r *http.Request, v backup.Volume, sn backup.Snapshot) bool {
-	_, all, err := s.volume(r)
-	if err != nil {
-		s.refuse(w, r, "start the restore", err)
-		return false
+func canRestore(v backup.Volume, all []backup.Volume) string {
+	switch {
+	case v.Running || (v.Restore != nil && v.Restore.Running):
+		return "A backup or a restore is already running here. Try again when it ends."
+	case v.Database != "":
+		return ""
+	case v.Paused:
+		return "This volume's backups are paused in Git, so its current state can't be saved first."
 	}
+	for _, o := range all {
+		if o.Database == "" && o.Restore != nil && o.Restore.Running {
+			return "Another volume is being restored. Try again when it ends."
+		}
+	}
+	return ""
+}
+
+// canTellApart checks that VolSync, which chooses by date, to the second, will
+// take this backup.
+func (s *Server) canTellApart(w http.ResponseWriter, r *http.Request, v backup.Volume, sn backup.Snapshot) bool {
 	list, err := s.cache.get(r.Context(), v.Name, v.Changed())
 	if err != nil {
 		s.refuse(w, r, "start the restore", err)
 		return false
 	}
-	if v.Paused {
-		fail(w, http.StatusConflict, "This volume's backups are paused in Git, so its current state can't be saved first.")
-		return false
-	}
-	for _, o := range all {
-		if o.Database == "" && o.Restore != nil && o.Restore.Running {
-			fail(w, http.StatusConflict, "Another volume is being restored. Try again when it ends.")
-			return false
-		}
-	}
-	// VolSync chooses by date, to the second.
 	asOf := backup.AsOf(sn.Time)
 	for _, o := range list {
 		if o.Time.After(sn.Time) && !o.Time.After(asOf) {
@@ -449,6 +511,11 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request, action, what str
 	v, sn, err := s.snapshot(r)
 	if err != nil {
 		s.refuse(w, r, what, err)
+		return
+	}
+	// The restore needs its backup, under the ID and date it has now.
+	if s.restoring(v) {
+		fail(w, http.StatusConflict, "It is being restored. Wait for the end.")
 		return
 	}
 	s.audit(r, action, v, "backup", sn.ID, "taken", sn.Time)

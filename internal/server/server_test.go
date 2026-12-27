@@ -8,8 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RPCU/volsync-ui/internal/auth"
 	"github.com/RPCU/volsync-ui/internal/backup"
@@ -239,6 +243,13 @@ func TestRestoreVolume(t *testing.T) {
 	if res, _ := call(t, srv, "POST", path); res.StatusCode != 409 {
 		t.Errorf("a second restore: %d", res.StatusCode)
 	}
+	// The restore needs it.
+	kept := vol + "/" + ids(t, srv)[1].ID
+	for _, c := range [][2]string{{"DELETE", kept}, {"DELETE", kept + "/kept"}} {
+		if res, _ := call(t, srv, c[0], c[1]); res.StatusCode != 409 {
+			t.Errorf("%s of the backup being restored: %d", c[0], res.StatusCode)
+		}
+	}
 	const other = "/api/volumes/media/seerr-config/backups"
 	_, body := call(t, srv, "GET", other)
 	var list []backup.Snapshot
@@ -247,5 +258,127 @@ func TestRestoreVolume(t *testing.T) {
 	}
 	if res, _ := call(t, srv, "POST", other+"/"+list[0].ID+"/restore?confirm=seerr-config"); res.StatusCode != 409 {
 		t.Errorf("a restore of another volume meanwhile: %d", res.StatusCode)
+	}
+}
+
+// slowStart is a cluster that shows nothing running until released.
+type slowStart struct {
+	*demo.Demo
+	started atomic.Int32
+	release chan struct{}
+}
+
+func (c *slowStart) Trigger(context.Context, backup.Volume) error { return c.wait() }
+
+func (c *slowStart) Restore(context.Context, backup.Volume, backup.Snapshot) error { return c.wait() }
+
+func (c *slowStart) wait() error {
+	c.started.Add(1)
+	<-c.release
+	return nil
+}
+
+// Asked at the same moment, before the cluster shows anything as running.
+func TestAtTheSameMoment(t *testing.T) {
+	names := []string{"media/komga-config", "media/radarr-config", "media/seerr-config", "media/jellyfin-config", "dawarich/dawarich-storage"}
+	for name, tc := range map[string]struct {
+		paths func(srv *httptest.Server) []string
+		want  int32
+	}{
+		"backups": {func(*httptest.Server) (out []string) {
+			for _, n := range names {
+				out = append(out, "/api/volumes/"+n+"/backups")
+			}
+			return out
+		}, maxRunning},
+		"restores of one database": {func(srv *httptest.Server) []string {
+			const db = "/api/volumes/airtrail/postgres-airtrail/backups"
+			var list []backup.Snapshot
+			_, body := call(t, srv, "GET", db)
+			json.Unmarshal([]byte(body), &list)
+			return slices.Repeat([]string{db + "/" + list[0].ID + "/restore?confirm=airtrail"}, 5)
+		}, 1},
+		"restores of volumes": {func(srv *httptest.Server) (out []string) {
+			for _, n := range names {
+				var list []backup.Snapshot
+				_, body := call(t, srv, "GET", "/api/volumes/"+n+"/backups")
+				json.Unmarshal([]byte(body), &list)
+				out = append(out, "/api/volumes/"+n+"/backups/"+list[0].ID+"/restore?confirm="+path.Base(n))
+			}
+			return out
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &slowStart{Demo: demo.New(), release: make(chan struct{})}
+			s, err := New(config.Config{Demo: true}, slog.New(slog.DiscardHandler), c, c, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(s.Handler())
+			defer srv.Close()
+			paths := tc.paths(srv)
+			codes := make(chan int, len(paths))
+			for _, p := range paths {
+				go func() {
+					res, err := http.Post(srv.URL+p, "", nil)
+					if err != nil {
+						codes <- 0
+						return
+					}
+					res.Body.Close()
+					codes <- res.StatusCode
+				}()
+			}
+			for range len(paths) - int(tc.want) {
+				select {
+				case code := <-codes:
+					if code != http.StatusConflict {
+						t.Errorf("refused with %d", code)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("%d started, want %d", c.started.Load(), tc.want)
+				}
+			}
+			close(c.release)
+			for range tc.want {
+				if code := <-codes; code != http.StatusAccepted {
+					t.Errorf("accepted with %d", code)
+				}
+			}
+			if n := c.started.Load(); n != tc.want {
+				t.Errorf("%d started, want %d", n, tc.want)
+			}
+			if len(s.starting) != 0 {
+				t.Errorf("left behind: %v", s.starting)
+			}
+		})
+	}
+}
+
+// slowList answers each listing when told to.
+type slowList struct {
+	backup.Store
+	calls chan chan []backup.Snapshot
+}
+
+func (s slowList) Snapshots(context.Context, string) ([]backup.Snapshot, error) {
+	answer := make(chan []backup.Snapshot)
+	s.calls <- answer
+	return <-answer, nil
+}
+
+func TestListDuringAChange(t *testing.T) {
+	store := slowList{calls: make(chan chan []backup.Snapshot)}
+	c := newCache(store, slog.New(slog.DiscardHandler))
+	got := make(chan []backup.Snapshot)
+	go func() { list, _ := c.get(t.Context(), "vol", nil); got <- list }()
+	first := <-store.calls
+	c.invalidate("vol")
+	c.peek("vol", nil)
+	second := <-store.calls
+	first <- []backup.Snapshot{{ID: "deleted"}}
+	second <- []backup.Snapshot{{ID: "current"}}
+	if list := <-got; len(list) != 1 || list[0].ID != "current" {
+		t.Errorf("got %+v", list)
 	}
 }
